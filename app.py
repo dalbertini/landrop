@@ -9,6 +9,7 @@ Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * glisser-déposer directement sur la tuile d'une machine
   * envoi de texte / presse-papiers (clic droit sur une machine)
   * diode rouge = premier plan, éteinte sinon (cliquable)
+  * transparence à la molette de souris (clic sur le badge puis molette)
   * icône dans la barre système (« Afficher LanDrop » pour faire popper
     le badge quand il est derrière des fenêtres)
 
@@ -26,7 +27,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.6.1"
+VER = "1.6.2"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -575,9 +576,22 @@ class Badge:
         c.bind("<B1-Motion>", self._on_drag)
         c.bind("<ButtonRelease-1>", self._on_release)
         c.bind("<Button-3>", self._on_rightclick)
+        # transparence à la molette (le clic donne le focus au badge :
+        # Windows ne livre WM_MOUSEWHEEL qu'à la fenêtre focalisée)
+        self.root.bind_all("<MouseWheel>", self._wheel)
+
+    def _wheel(self, e):
+        notches = e.delta // 120
+        if notches:
+            self._alpha(notches * 0.05)
 
     def _on_click(self, e):
-        # démarre le déplacement si on n'a pas cliqué une tuile/la diode
+        # le clic donne le focus au badge (nécessaire pour la molette)
+        try:
+            self.root.focus_set()
+        except Exception:
+            pass
+        # et démarre le déplacement si on n'a pas cliqué une tuile/la diode
         self._drag = (e.x_root - self.root.winfo_rootx(),
                       e.y_root - self.root.winfo_rooty())
 
@@ -652,8 +666,6 @@ class Badge:
             m.add_command(label="Diode : au premier plan ✓", command=self._toggle_pin)
         else:
             m.add_command(label="Diode : mettre au premier plan", command=self._toggle_pin)
-        m.add_command(label="Transparence +", command=lambda: self._alpha(+0.1))
-        m.add_command(label="Transparence −", command=lambda: self._alpha(-0.1))
         m.add_separator()
         m.add_command(label="Dossier reçu", command=self._open_dir)
         m.add_command(label="Quitter", command=self._quit)
@@ -681,7 +693,7 @@ class Badge:
 
     def _alpha(self, d):
         self.alpha = min(1.0, max(0.4, self.alpha + d))
-        self.cfg["alpha"] = self.alpha
+        self.cfg["alpha"] = round(self.alpha, 3)
         save_config(self.cfg)
         try:
             self.root.attributes("-alpha", self.alpha)
@@ -779,7 +791,8 @@ class Badge:
             m.grab_release()
 
     def _about(self, *a):
-        self.on_notify(f"{APP} v{VER}", "Badge de transfert LAN, esprit Dukto. MIT.")
+        self.on_notify(f"{APP} v{VER}",
+                       "Badge de transfert LAN, esprit Dukto. MIT.")
 
     def _open_dir(self, *a):
         import subprocess
