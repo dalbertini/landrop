@@ -44,6 +44,10 @@ Double-cliquez sur `maj.bat`, ou `git pull` puis `py -m pip install -r requireme
 
 Mémorisées dans `%APPDATA%\LanDrop\config.json` : position du badge, transparence, état de la diode.
 
+## Crédits
+
+Créé par **David Albertini**, développé en binôme avec **[Vibe](https://vibe.mistral.ai)** (Mistral AI) 🤖
+
 ## Licence
 
 MIT — voir [LICENSE](LICENSE).
