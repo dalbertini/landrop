@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.3"
+VER = "1.4"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -366,7 +366,7 @@ def make_icon_image():
 
 class App:
     def __init__(self):
-        # v1.3 : tkinterdnd2 en priorité (Tk étendu), tk.Tk en secours.
+        # tkinterdnd2 en priorité (Tk étendu), tk.Tk en secours.
         self._has_tkdnd = False
         try:
             import tkinterdnd2
@@ -378,9 +378,9 @@ class App:
 
         import tkinter as tk
         self.tk_mod = tk
-        self.root.title("LanDrop")
-        self.root.geometry("380x500")
-        self.root.minsize(320, 400)
+        self.root.title(f"{APP} v{VER}")
+        self.root.geometry("380x520")
+        self.root.minsize(320, 420)
         self.q = queue.Queue()
         self._dnd_ok = False
         self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
@@ -400,6 +400,7 @@ class App:
         self.root.after(500, self._hook_dnd)
         self.root.after(300, self._poll)
         self.root.after(1000, self._refresh_peers)
+        self._status(f"{APP} v{VER} — recherche des machines…")
 
     # -- construction ------------------------------------------------------
 
@@ -413,10 +414,13 @@ class App:
         except Exception:
             pass
 
-        tk.Label(
-            r, text="Machines à proximité",
-            font=("Segoe UI", 11, "bold")
-        ).pack(fill="x", padx=14, pady=(12, 4))
+        head = tk.Frame(r)
+        head.pack(fill="x", padx=14, pady=(12, 4))
+        tk.Label(head, text="Machines à proximité",
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        # v1.4 : numéro de version toujours visible
+        tk.Label(head, text=f"v{VER}", font=("Segoe UI", 9),
+                 fg="#999999").pack(side="right")
 
         self.lb = tk.Listbox(r, height=6, activestyle="dotbox",
                             font=("Segoe UI", 10))
@@ -440,7 +444,7 @@ class App:
         tk.Button(bar, text="Ouvrir le dossier reçu", command=self._open_dir)\
             .pack(side="right")
 
-        # v1.3 : bouton de secours toujours disponible
+        # bouton de secours toujours disponible
         tk.Button(r, text="Choisir des fichiers…",
                   command=self._pick_files).pack(pady=(0, 6))
 
@@ -457,7 +461,7 @@ class App:
                 self.root.dnd_bind("<<Drop>>", self._on_drop_dnd)
                 self._dnd_ok = True
                 self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
-                self._status("Glisser-déposer actif (tkinterdnd2).")
+                self._status(f"{APP} v{VER} — glisser-déposer actif (tkinterdnd2).")
                 self._render_peers(self.net.get_peers())
                 return
             except Exception as e:
@@ -468,7 +472,7 @@ class App:
             windnd.hook_drop(self.root, self._on_drop)
             self._dnd_ok = True
             self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
-            self._status("Glisser-déposer actif (windnd).")
+            self._status(f"{APP} v{VER} — glisser-déposer actif (windnd).")
         except Exception as e:
             self._dnd_ok = False
             self._dnd_hint = (f"Glisser-déposer indisponible : {e}\n"
@@ -483,13 +487,19 @@ class App:
             import pystray
             menu = pystray.Menu(
                 pystray.MenuItem("Afficher LanDrop", self._tray_show, default=True),
+                pystray.MenuItem(f"À propos (v{VER})", self._about),
                 pystray.MenuItem("Dossier reçu", self._open_dir),
                 pystray.MenuItem("Quitter", self._tray_quit),
             )
-            self.icon = pystray.Icon(APP, make_icon_image(), APP, menu)
+            self.icon = pystray.Icon(APP, make_icon_image(),
+                                     f"{APP} v{VER}", menu)
             self.icon.run_detached()
         except Exception:
             self.icon = None
+
+    def _about(self, *a):
+        self._notify(f"{APP} v{VER}",
+                     "Transfert LAN local, esprit Dukto. MIT.")
 
     def _tray_show(self, *a):
         self.root.after(0, lambda: (self.root.deiconify(), self.root.lift()))
@@ -611,8 +621,6 @@ class App:
             self.lb.insert("end", f"  {name}  —  {ip}")
         if sel and sel[0] < len(peers):
             self.lb.selection_set(sel[0])
-        # v1.3 : le texte central reflète toujours l'état réel (plus de
-        # « Aucune machine détectée » fantôme quand une machine est là).
         if not peers:
             self.hint.config(
                 text="Aucune machine détectée…\nLancez LanDrop sur un autre PC du réseau.")
