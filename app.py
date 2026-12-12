@@ -24,12 +24,12 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.1"
+VER = "1.2"
 UDP_PORT = 5470          # découverte
-BEACON_INTERVAL = 3.0    # secondes entre chaque annonce (v1.1 : était 1)
+BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
 CHUNK = 1 << 20          # 1 Mo par lecture
-PEER_TIMEOUT = 12        # secondes avant qu'un pair disparaisse
+PEER_TIMEOUT = 12         # secondes avant qu'un pair disparaisse
 MY_NAME = platform.node() or "PC"
 MY_ID = f"{MY_NAME}/{os.getusername() if hasattr(os, 'getusername') else ''}"
 
@@ -83,8 +83,8 @@ def lan_broadcast_addr() -> str:
 
     v1.1 : émettre vers 255.255.255.255 envoie sur TOUTES les interfaces,
     y compris les cartes virtuelles (VirtualBox, WSL, Hyper-V, VPN), ce qui
-    peut provoquer une tempête de broadcast et perturber sérieusement
-    certains routeurs. On cible uniquement le vrai réseau local.
+    peut provoquer une tempête de broadcast. On cible uniquement le vrai
+    réseau local.
     """
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -211,7 +211,7 @@ class Net:
                 srv = cand
                 break
             except OSError:
-                cand.close()   # v1.1 : ne fuit plus les sockets
+                cand.close()
                 continue
         if srv is None:
             return None
@@ -371,7 +371,7 @@ class App:
         self.tk_mod = tk
         self.root = tk.Tk()
         self.root.title("LanDrop")
-        self.root.geometry("380x460")
+        self.root.geometry("380x480")
         self.root.minsize(320, 380)
         self.q = queue.Queue()
         self.net = Net(
@@ -387,6 +387,9 @@ class App:
         except OSError as e:
             self._status(f"Erreur réseau : {e}")
         self.root.protocol("WM_DELETE_WINDOW", self._hide)
+        # v1.2 : le glisser-déposer est activé APRÈS l'affichage de la fenêtre,
+        # et son état est signalé explicitement dans la barre d'état.
+        self.root.after(500, self._hook_dnd)
         self.root.after(300, self._poll)
         self.root.after(1000, self._refresh_peers)
 
@@ -433,13 +436,25 @@ class App:
                                font=("Segoe UI", 9))
         self.status.pack(fill="x", side="bottom", padx=14, pady=(0, 8))
 
-        # drag & drop natif (Windows)
+    def _hook_dnd(self):
+        """Active le glisser-déposer natif et signale son état (v1.2)."""
+        import tkinter as tk
         try:
             import windnd
-            windnd.hook_drop(r, self._on_drop)
-        except Exception:
-            self.hint.config(text="Fichiers : bouton ci-dessous (windnd absent)")
-            tk.Button(r, text="Choisir des fichiers…",
+            windnd.hook_drop(self.root, self._on_drop)
+            self._status("Glisser-déposer actif : sélectionnez une machine, "
+                         "puis déposez vos fichiers sur la fenêtre.")
+        except ImportError:
+            self._status("windnd n'est pas installé — lancez : "
+                         "py -m pip install windnd")
+            self.hint.config(
+                text="Glisser-déposer indisponible (windnd absent).\n"
+                     "Utilisez le bouton ci-dessous ou lancez install.bat.")
+            tk.Button(self.root, text="Choisir des fichiers…",
+                      command=self._pick_files).pack()
+        except Exception as e:
+            self._status(f"Glisser-déposer indisponible : {e}")
+            tk.Button(self.root, text="Choisir des fichiers…",
                       command=self._pick_files).pack()
 
     # -- barre système -----------------------------------------------------
@@ -571,7 +586,7 @@ class App:
         if not peers:
             self.hint.config(
                 text="Aucune machine détectée…\nLancez LanDrop sur un autre PC du réseau.")
-        else:
+        elif "indisponible" not in self.hint.cget("text") and "Glissez" in self.hint.cget("text"):
             self.hint.config(text="Glissez ici vos fichiers ou dossiers")
 
     def _status(self, msg):
