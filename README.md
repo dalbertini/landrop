@@ -1,25 +1,29 @@
 # LanDrop
 
+![Badge LanDrop](badge.png)
+
 Transfert de fichiers et de texte sur le réseau local, esprit **Dukto R6**, en badge discret sans bordure. Un seul fichier Python, aucune donnée ne quitte votre réseau.
 
-![version](https://img.shields.io/badge/version-v1.6-e74c3c)
+![version](https://img.shields.io/badge/version-v1.6.2-e74c3c)
 
 ## Le badge
 
-Un petit plateau sombre à coins arrondis, semi-transparent, toujours au premier plan (optionnel), déplaçable à la souris, position mémorisée.
+Un petit plateau sombre à coins arrondis, semi-transparent, déplaçable à la souris, position mémorisée.
 
 - **Diode** en haut à gauche : **rouge** = fenêtre au premier plan, **éteinte** sinon. Cliquez dessus pour basculer.
 - **Chaque machine détectée = une tuile** : pastille colorée avec initiales, nom, adresse IP.
-- **Glissez vos fichiers directement sur la tuile de la machine** destinataire. Dossiers entiers acceptés.
+- **Glissez vos fichiers directement sur la tuile** de la machine destinataire. Dossiers entiers acceptés.
 - **Clic droit sur une machine** : envoyer du texte, envoyer le presse-papiers.
-- **Clic droit sur le plateau** : premier plan, transparence (+/−), dossier reçu, quitter.
+- **Transparence à la molette** de souris : cliquez sur le badge puis tournez la molette.
+- **Clic droit sur le plateau** : premier plan, dossier reçu, quitter.
+- **Icône barre système** : « Afficher LanDrop » fait popper le badge au-dessus de tout, même diode éteinte.
 - Texte reçu : copié automatiquement dans le presse-papiers.
 - Fichiers reçus : `Downloads\LanDrop`. Notifications par la barre système.
-- Aucune barre de progression, aucun bouton : le badge reste minimal.
 
 ## Découverte et transfert
 
 - Découverte automatique par broadcast UDP **dirigé** (ex. `192.168.1.255`), 1 annonce / 3 s, uniquement sur le réseau principal — pas d'inondation des cartes virtuelles.
+- Fonctionne avec **autant de PC que vous voulez** : chaque badge détecte et affiche toutes les machines LanDrop du réseau, transferts directs entre pairs.
 - Transfert TCP direct en streaming 1 Mo. Ports : UDP 5470, TCP 5471 à 5490.
 - Zéro compte, zéro configuration, zéro cloud.
 
