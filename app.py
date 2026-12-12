@@ -6,7 +6,7 @@ LanDrop — transfert de fichiers et de texte sur le réseau local.
 Esprit Dukto R6, en moderne et minimal :
   * découverte automatique des machines (broadcast UDP dirigé)
   * transfert direct TCP, rapide (stream 1 Mo)
-  * glisser-déposer de fichiers ou dossiers
+  * glisser-déposer de fichiers ou dossiers (tkinterdnd2, windnd en secours)
   * envoi/réception de texte et du presse-papiers
   * icône dans la barre système
 
@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.2"
+VER = "1.3"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -366,14 +366,24 @@ def make_icon_image():
 
 class App:
     def __init__(self):
-        import tkinter as tk
+        # v1.3 : tkinterdnd2 en priorité (Tk étendu), tk.Tk en secours.
+        self._has_tkdnd = False
+        try:
+            import tkinterdnd2
+            self.root = tkinterdnd2.Tk()
+            self._has_tkdnd = True
+        except Exception:
+            import tkinter as tk
+            self.root = tk.Tk()
 
+        import tkinter as tk
         self.tk_mod = tk
-        self.root = tk.Tk()
         self.root.title("LanDrop")
-        self.root.geometry("380x480")
-        self.root.minsize(320, 380)
+        self.root.geometry("380x500")
+        self.root.minsize(320, 400)
         self.q = queue.Queue()
+        self._dnd_ok = False
+        self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
         self.net = Net(
             on_peers=lambda lst: self.q.put(("peers", lst)),
             on_text=lambda t, f: self.q.put(("text", (t, f))),
@@ -387,8 +397,6 @@ class App:
         except OSError as e:
             self._status(f"Erreur réseau : {e}")
         self.root.protocol("WM_DELETE_WINDOW", self._hide)
-        # v1.2 : le glisser-déposer est activé APRÈS l'affichage de la fenêtre,
-        # et son état est signalé explicitement dans la barre d'état.
         self.root.after(500, self._hook_dnd)
         self.root.after(300, self._poll)
         self.root.after(1000, self._refresh_peers)
@@ -432,30 +440,41 @@ class App:
         tk.Button(bar, text="Ouvrir le dossier reçu", command=self._open_dir)\
             .pack(side="right")
 
+        # v1.3 : bouton de secours toujours disponible
+        tk.Button(r, text="Choisir des fichiers…",
+                  command=self._pick_files).pack(pady=(0, 6))
+
         self.status = tk.Label(r, text="", fg="#888888", anchor="w",
                                font=("Segoe UI", 9))
         self.status.pack(fill="x", side="bottom", padx=14, pady=(0, 8))
 
     def _hook_dnd(self):
-        """Active le glisser-déposer natif et signale son état (v1.2)."""
-        import tkinter as tk
+        """Active le glisser-déposer : tkinterdnd2, puis windnd, et signale l'état."""
+        if self._has_tkdnd:
+            try:
+                import tkinterdnd2
+                self.root.drop_target_register(tkinterdnd2.DND_FILES)
+                self.root.dnd_bind("<<Drop>>", self._on_drop_dnd)
+                self._dnd_ok = True
+                self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
+                self._status("Glisser-déposer actif (tkinterdnd2).")
+                self._render_peers(self.net.get_peers())
+                return
+            except Exception as e:
+                self._dnd_hint = f"tkinterdnd2 indisponible : {e}"
+        # secours : windnd
         try:
             import windnd
             windnd.hook_drop(self.root, self._on_drop)
-            self._status("Glisser-déposer actif : sélectionnez une machine, "
-                         "puis déposez vos fichiers sur la fenêtre.")
-        except ImportError:
-            self._status("windnd n'est pas installé — lancez : "
-                         "py -m pip install windnd")
-            self.hint.config(
-                text="Glisser-déposer indisponible (windnd absent).\n"
-                     "Utilisez le bouton ci-dessous ou lancez install.bat.")
-            tk.Button(self.root, text="Choisir des fichiers…",
-                      command=self._pick_files).pack()
+            self._dnd_ok = True
+            self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
+            self._status("Glisser-déposer actif (windnd).")
         except Exception as e:
+            self._dnd_ok = False
+            self._dnd_hint = (f"Glisser-déposer indisponible : {e}\n"
+                              "Utilisez le bouton « Choisir des fichiers… ».")
             self._status(f"Glisser-déposer indisponible : {e}")
-            tk.Button(self.root, text="Choisir des fichiers…",
-                      command=self._pick_files).pack()
+        self._render_peers(self.net.get_peers())
 
     # -- barre système -----------------------------------------------------
 
@@ -526,6 +545,15 @@ class App:
         threading.Thread(target=self.net.send_files, args=(peer, files),
                          daemon=True).start()
 
+    def _on_drop_dnd(self, event):
+        """Rappel tkinterdnd2 : event.data contient les chemins déposés."""
+        try:
+            paths = list(self.root.tk.splitlist(event.data))
+        except Exception:
+            paths = [event.data]
+        if paths:
+            self._on_drop(paths)
+
     def _pick_files(self):
         from tkinter import filedialog
         paths = filedialog.askopenfilenames(parent=self.root)
@@ -583,11 +611,13 @@ class App:
             self.lb.insert("end", f"  {name}  —  {ip}")
         if sel and sel[0] < len(peers):
             self.lb.selection_set(sel[0])
+        # v1.3 : le texte central reflète toujours l'état réel (plus de
+        # « Aucune machine détectée » fantôme quand une machine est là).
         if not peers:
             self.hint.config(
                 text="Aucune machine détectée…\nLancez LanDrop sur un autre PC du réseau.")
-        elif "indisponible" not in self.hint.cget("text") and "Glissez" in self.hint.cget("text"):
-            self.hint.config(text="Glissez ici vos fichiers ou dossiers")
+        else:
+            self.hint.config(text=self._dnd_hint)
 
     def _status(self, msg):
         self.status.config(text=msg)
