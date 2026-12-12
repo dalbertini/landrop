@@ -9,7 +9,8 @@ Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * glisser-déposer directement sur la tuile d'une machine
   * envoi de texte / presse-papiers (clic droit sur une machine)
   * diode rouge = premier plan, éteinte sinon (cliquable)
-  * icône dans la barre système
+  * icône dans la barre système (« Afficher LanDrop » pour faire popper
+    le badge quand il est derrière des fenêtres)
 
 Aucune donnée ne sort du réseau local. Aucun compte. Aucun serveur.
 """
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.6"
+VER = "1.6.1"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -468,7 +469,7 @@ class Badge:
             on_text=lambda t, f: self.q.put(("text", (t, f))),
             on_notify=lambda ti, m: self.q.put(("notify", (ti, m))),
         )
-        self.rows = []              # [(peer, y0, y1, tags)]
+        self.rows = []              # [(peer, y0, y1)]
         self._drag = None
 
         self.canvas = tk.Canvas(self.root, bg=BG_T, highlightthickness=0, bd=0)
@@ -525,7 +526,7 @@ class Badge:
         led = LED_ON if self.topmost else LED_OFF
         self.led_items = [
             c.create_oval(12, HEADER // 2 - 5, 22, HEADER // 2 + 5,
-                         fill=led, outline=""),
+                          fill=led, outline=""),
         ]
         for it in self.led_items:
             c.tag_bind(it, "<Button-1>", self._toggle_pin)
@@ -603,7 +604,6 @@ class Badge:
                 pass
 
     def _select(self, peer):
-        self.selected = peer
         self.on_notify("LanDrop", f"Destinataire : {peer[0]}")
 
     def _peer_at(self, y):
@@ -697,6 +697,15 @@ class Badge:
         self.root.attributes("-topmost", self.topmost)
         self._layout()
 
+    def _pop(self):
+        """Hisse le badge au-dessus de tout, même diode éteinte (300 ms)."""
+        r = self.root
+        r.deiconify()
+        r.lift()
+        r.attributes("-topmost", True)
+        if not self.topmost:
+            r.after(300, lambda: r.attributes("-topmost", self.topmost))
+
     def _reassert_topmost(self):
         """Windows ne garantit pas le topmost dans le temps (leçon overlay)."""
         if self.topmost and self.net.running:
@@ -728,6 +737,8 @@ class Badge:
         try:
             import pystray
             menu = pystray.Menu(
+                # action par défaut (gras) : fait popper le badge
+                pystray.MenuItem("Afficher LanDrop", self._tray_show, default=True),
                 pystray.MenuItem("Envoyer le presse-papiers…", self._tray_clip),
                 pystray.MenuItem("Dossier reçu", self._open_dir),
                 pystray.MenuItem(f"À propos (v{VER})", self._about),
@@ -738,6 +749,9 @@ class Badge:
             self.icon.run_detached()
         except Exception:
             self.icon = None
+
+    def _tray_show(self, *a):
+        self.root.after(0, self._pop)
 
     def _tray_clip(self, *a):
         peers = self.net.get_peers()
