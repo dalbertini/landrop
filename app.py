@@ -9,6 +9,7 @@ Esprit Dukto R6, en moderne et minimal :
   * glisser-déposer de fichiers ou dossiers (tkinterdnd2, windnd en secours)
   * envoi/réception de texte et du presse-papiers
   * icône dans la barre système
+  * thème sombre, accent configurable, progression et vitesse (v1.5)
 
 Aucune donnée ne sort du réseau local. Aucun compte. Aucun serveur.
 """
@@ -24,7 +25,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.4"
+VER = "1.5"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -32,6 +33,12 @@ CHUNK = 1 << 20          # 1 Mo par lecture
 PEER_TIMEOUT = 12         # secondes avant qu'un pair disparaisse
 MY_NAME = platform.node() or "PC"
 MY_ID = f"{MY_NAME}/{os.getusername() if hasattr(os, 'getusername') else ''}"
+
+ACCENTS = [
+    ("Bleu", "#3478f6"), ("Vert", "#2ecc71"), ("Orange", "#e67e22"),
+    ("Violet", "#9b59b3"), ("Rouge", "#e74c3c"), ("Turquoise", "#1abc9c"),
+    ("Rose", "#e84393"),
+]
 
 # Dossier où atterrissent les fichiers reçus
 def recv_dir() -> Path:
@@ -42,15 +49,58 @@ def recv_dir() -> Path:
     return d
 
 
+# ------------------------------------------------------------------ configuration
+
+def config_path() -> Path:
+    base = os.environ.get("APPDATA")
+    base = Path(base) if base else Path.home()
+    d = base / "LanDrop"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "config.json"
+
+
+def load_config() -> dict:
+    try:
+        return json.loads(config_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_config(cfg: dict):
+    try:
+        config_path().write_text(
+            json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------- utilitaires
 
-def human(n: int) -> str:
+def human(n: float) -> str:
     x = float(n)
     for u in ("o", "Ko", "Mo", "Go"):
         if x < 1024:
-            return f"{x:.0f} {u}" if u == "o" else f"{x:.1f} {u}"
+            return f"{x:.0f} {u}" if u == "o" else f"{x:.1f} {u}".replace(".", ",")
         x /= 1024
-    return f"{x:.1f} To"
+    return f"{x:.1f} To".replace(".", ",")
+
+
+def fmt_speed(bps: float) -> str:
+    if bps >= 1 << 20:
+        return f"{bps / (1 << 20):.1f} Mo/s".replace(".", ",")
+    if bps >= 1024:
+        return f"{bps / 1024:.0f} Ko/s"
+    return f"{bps:.0f} o/s"
+
+
+def fmt_eta(sec) -> str:
+    if sec is None or sec < 0 or sec > 24 * 3600:
+        return ""
+    if sec < 60:
+        return f"≈ {int(sec)} s"
+    if sec < 3600:
+        return f"≈ {int(sec // 60)} min {int(sec % 60):02d} s"
+    return f"≈ {int(sec // 3600)} h {int((sec % 3600) // 60):02d}"
 
 
 def sanitize_rel(name: str) -> Path:
@@ -81,10 +131,10 @@ def lan_broadcast_addr() -> str:
     """
     Adresse de broadcast *dirigée* du réseau principal (ex. 192.168.1.255).
 
-    v1.1 : émettre vers 255.255.255.255 envoie sur TOUTES les interfaces,
-    y compris les cartes virtuelles (VirtualBox, WSL, Hyper-V, VPN), ce qui
-    peut provoquer une tempête de broadcast. On cible uniquement le vrai
-    réseau local.
+    Émettre vers 255.255.255.255 envoie sur TOUTES les interfaces, y compris
+    les cartes virtuelles (VirtualBox, WSL, Hyper-V, VPN), ce qui peut
+    provoquer une tempête de broadcast. On cible uniquement le vrai réseau
+    local.
     """
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -101,17 +151,20 @@ def lan_broadcast_addr() -> str:
 # --------------------------------------------------------------------- réseau
 
 class Net:
-    """Découverte UDP + serveur TCP + envois."""
+    """Découverte UDP + serveur TCP + envois, avec progression et annulation."""
 
-    def __init__(self, on_peers, on_text, on_status, on_notify):
+    def __init__(self, on_peers, on_text, on_status, on_notify, on_progress=None):
         self.on_peers = on_peers        # [(name, ip, tcp, id)]
         self.on_text = on_text          # (text, from_name)
         self.on_status = on_status      # str
         self.on_notify = on_notify      # (title, message)
+        self.on_progress = on_progress  # (frac 0..1 | None, texte) ; None = inactif
         self.running = False
         self.peers = {}                 # id -> {name, ip, tcp, ts}
         self.lock = threading.Lock()
         self.tcp_port = TCP_BASE
+        self._active = None             # socket du transfert en cours
+        self._cancelled = False
 
     # -- démarrage ---------------------------------------------------------
 
@@ -125,6 +178,22 @@ class Net:
 
     def stop(self):
         self.running = False
+
+    # -- annulation ---------------------------------------------------------
+
+    def cancel_active(self):
+        """Annule le transfert en cours (envoi ou réception)."""
+        self._cancelled = True
+        s = self._active
+        if s:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def _progress(self, frac, text):
+        if self.on_progress:
+            self.on_progress(frac, text)
 
     # -- découverte --------------------------------------------------------
 
@@ -232,6 +301,9 @@ class Net:
         srv.close()
 
     def _handle(self, conn, addr):
+        self._cancelled = False
+        with self.lock:
+            self._active = conn
         try:
             f = conn.makefile("rb")
             line = f.readline(1 << 20)
@@ -244,6 +316,10 @@ class Net:
             if header.get("type") != "files":
                 return
             files = header.get("files", [])
+            grand_total = sum(int(fi["size"]) for fi in files)
+            received = 0
+            t_last = time.time()
+            b_last = 0
             for i, fi in enumerate(files):
                 raw = f.read(8)
                 if len(raw) != 8:
@@ -264,22 +340,41 @@ class Net:
                             break
                         out.write(b)
                         remaining -= len(b)
-                        done = size - remaining
-                        self.on_status(
-                            f"Réception {rel.name} — {done * 100 // max(size, 1)}%"
-                        )
+                        received += len(b)
+                        now = time.time()
+                        if now - t_last >= 0.3 and grand_total:
+                            dt = now - t_last
+                            speed = (received - b_last) / dt
+                            frac = received / grand_total
+                            self._progress(frac, (
+                                f"Réception de {header.get('from', '?')} — "
+                                f"{int(frac * 100)} % — {fmt_speed(speed)} — "
+                                f"{human(received)}/{human(grand_total)} — "
+                                f"{fmt_eta((grand_total - received) / max(speed, 1))}"
+                            ))
+                            t_last = now
+                            b_last = received
                 if remaining:
                     dest.unlink(missing_ok=True)
-                    self.on_status(f"Transfert interrompu : {rel.name}")
-                else:
-                    self.on_notify(
-                        "Fichier reçu",
-                        f"{rel.name} ({human(size)}) de {header.get('from', 'Inconnu')}",
-                    )
+                    if self._cancelled:
+                        self.on_status("Réception annulée.")
+                        self._progress(None, "")
+                    else:
+                        self.on_status(f"Transfert interrompu : {rel.name}")
+                        self._progress(None, "")
+                    return
+            self.on_notify(
+                "Fichiers reçus",
+                f"{human(grand_total)} de {header.get('from', 'Inconnu')}",
+            )
             self.on_status("Réception terminée")
+            self._progress(None, "")
         except Exception as e:
             self.on_status(f"Erreur de réception : {e}")
+            self._progress(None, "")
         finally:
+            with self.lock:
+                self._active = None
             try:
                 conn.close()
             except OSError:
@@ -302,6 +397,7 @@ class Net:
 
     def send_files(self, peer, paths):
         name, ip, port, _ = peer
+        self._cancelled = False
         try:
             items = self._collect(paths)
             if not items:
@@ -309,7 +405,10 @@ class Net:
                 return
             total = sum(s for _, _, s in items)
             self.on_status(f"Connexion à {name}…")
-            with socket.create_connection((ip, port), timeout=5) as sock:
+            sock = socket.create_connection((ip, port), timeout=5)
+            with self.lock:
+                self._active = sock
+            with sock:
                 header = {
                     "app": APP, "ver": VER, "type": "files",
                     "from": MY_NAME,
@@ -317,7 +416,8 @@ class Net:
                 }
                 sock.sendall(json.dumps(header).encode("utf-8") + b"\n")
                 sent = 0
-                last = 0.0
+                t_last = time.time()
+                b_last = 0
                 for rel, p, size in items:
                     sock.sendall(struct.pack(">Q", size))
                     with open(p, "rb") as f:
@@ -327,16 +427,35 @@ class Net:
                                 break
                             sock.sendall(b)
                             sent += len(b)
-                            if time.time() - last > 0.3:
-                                last = time.time()
-                                self.on_status(
-                                    f"Envoi vers {name} — {sent * 100 // max(total, 1)}% "
-                                    f"({human(sent)}/{human(total)})"
-                                )
+                            now = time.time()
+                            if now - t_last >= 0.3 and total:
+                                dt = now - t_last
+                                speed = (sent - b_last) / dt
+                                frac = sent / total
+                                self._progress(frac, (
+                                    f"Envoi vers {name} — "
+                                    f"{int(frac * 100)} % — {fmt_speed(speed)} — "
+                                    f"{human(sent)}/{human(total)} — "
+                                    f"{fmt_eta((total - sent) / max(speed, 1))}"
+                                ))
+                                t_last = now
+                                b_last = sent
+            with self.lock:
+                self._active = None
+            if self._cancelled:
+                self.on_status("Envoi annulé.")
+            else:
                 self.on_notify("Envoi terminé", f"{human(total)} envoyés à {name}")
                 self.on_status("Envoi terminé")
+            self._progress(None, "")
         except Exception as e:
-            self.on_status(f"Échec de l'envoi : {e}")
+            with self.lock:
+                self._active = None
+            if self._cancelled:
+                self.on_status("Envoi annulé.")
+            else:
+                self.on_status(f"Échec de l'envoi : {e}")
+            self._progress(None, "")
 
     def send_text(self, peer, text, kind="text"):
         name, ip, port, _ = peer
@@ -354,18 +473,31 @@ class Net:
 
 # ---------------------------------------------------------------- interface
 
-def make_icon_image():
+def make_icon_image(accent="#3478f6"):
     from PIL import Image, ImageDraw
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([2, 2, 62, 62], 14, fill=(52, 120, 246, 255))
+    r, g, b = tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
+    d.rounded_rectangle([2, 2, 62, 62], 14, fill=(r, g, b, 255))
     d.polygon([(32, 12), (46, 30), (18, 30)], fill=(255, 255, 255, 255))
     d.rectangle([28, 26, 36, 50], fill=(255, 255, 255, 255))
     return img
 
 
 class App:
+    # -------------------------------------------------- palette du thème sombre
+    BG = "#1e1f22"        # fond de fenêtre
+    PANEL = "#2b2d31"     # boutons, surfaces
+    ENTRY = "#232428"     # champs, liste
+    FG = "#e3e5e8"        # texte principal
+    MUTED = "#9aa0a6"     # texte secondaire
+    SELFG = "#ffffff"     # texte sélectionné
+
     def __init__(self):
+        self.cfg = load_config()
+        self.accent = self.cfg.get("accent", "#3478f6")
+        self.topmost = bool(self.cfg.get("topmost", False))
+
         # tkinterdnd2 en priorité (Tk étendu), tk.Tk en secours.
         self._has_tkdnd = False
         try:
@@ -377,10 +509,12 @@ class App:
             self.root = tk.Tk()
 
         import tkinter as tk
+        import tkinter.ttk as ttk
         self.tk_mod = tk
+        self.ttk_mod = ttk
         self.root.title(f"{APP} v{VER}")
-        self.root.geometry("380x520")
-        self.root.minsize(320, 420)
+        self.root.geometry("400x560")
+        self.root.minsize(340, 460)
         self.q = queue.Queue()
         self._dnd_ok = False
         self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
@@ -389,6 +523,7 @@ class App:
             on_text=lambda t, f: self.q.put(("text", (t, f))),
             on_status=lambda s: self.q.put(("status", s)),
             on_notify=lambda ti, m: self.q.put(("notify", (ti, m))),
+            on_progress=lambda fr, tx: self.q.put(("progress", (fr, tx))),
         )
         self._build_ui()
         self._start_tray()
@@ -404,53 +539,121 @@ class App:
 
     # -- construction ------------------------------------------------------
 
+    def _btn(self, parent, text, command, **kw):
+        b = self.tk_mod.Button(
+            parent, text=text, command=command,
+            bg=self.PANEL, fg=self.FG, bd=0, padx=10, pady=5,
+            activebackground=self.accent, activeforeground=self.SELFG,
+            font=("Segoe UI", 9), cursor="hand2", **kw)
+        self._btns.append(b)
+        return b
+
     def _build_ui(self):
-        import tkinter as tk
+        tk = self.tk_mod
         r = self.root
+        self._btns = []
         try:
             from PIL import Image, ImageTk
-            self._imgtk = ImageTk.PhotoImage(make_icon_image())
+            self._imgtk = ImageTk.PhotoImage(make_icon_image(self.accent))
             r.iconphoto(True, self._imgtk)
         except Exception:
             pass
 
+        # --- en-tête : titre, épinglage, accent, version
         head = tk.Frame(r)
-        head.pack(fill="x", padx=14, pady=(12, 4))
+        head.pack(fill="x", padx=14, pady=(12, 2))
+        self._head = head
+        tk.Label(head, text="LanDrop", font=("Segoe UI", 13, "bold"),
+                 fg=self.FG, bg=self.BG).pack(side="left")
         tk.Label(head, text="Machines à proximité",
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
-        # v1.4 : numéro de version toujours visible
-        tk.Label(head, text=f"v{VER}", font=("Segoe UI", 9),
-                 fg="#999999").pack(side="right")
+                 font=("Segoe UI", 9), fg=self.MUTED, bg=self.BG
+                 ).pack(side="left", padx=(8, 0), pady=(4, 0))
+        self.ver_lbl = tk.Label(head, text=f"v{VER}", font=("Segoe UI", 9),
+                                fg=self.MUTED, bg=self.BG)
+        self.ver_lbl.pack(side="right", pady=(4, 0))
+        # épinglage (toujours au premier plan)
+        self.pin_btn = tk.Button(
+            head, text="📌", bd=0, bg=self.BG, fg=self.MUTED,
+            font=("Segoe UI", 11), cursor="hand2", relief="flat",
+            command=self._toggle_pin)
+        self.pin_btn.pack(side="right", padx=4)
+        # couleur d'accent
+        self.accent_btn = tk.Button(
+            head, text="●", bd=0, bg=self.BG, fg=self.accent,
+            font=("Segoe UI", 14), cursor="hand2", relief="flat",
+            command=self._pick_accent)
+        self.accent_btn.pack(side="right")
 
-        self.lb = tk.Listbox(r, height=6, activestyle="dotbox",
-                            font=("Segoe UI", 10))
-        self.lb.pack(fill="both", expand=True, padx=14)
+        # --- liste des machines
+        self.lb = tk.Listbox(r, height=6, activestyle="none",
+                             font=("Segoe UI", 10), bd=0,
+                             highlightthickness=0, relief="flat",
+                             selectbackground=self.accent,
+                             selectforeground=self.SELFG,
+                             bg=self.ENTRY, fg=self.FG)
+        self.lb.pack(fill="both", expand=True, padx=14, pady=(6, 0))
         self.lb.bind("<<ListboxSelect>>", lambda e: self._pick_peer())
 
-        self.hint = tk.Label(
-            r, text="Glissez ici vos fichiers ou dossiers",
-            font=("Segoe UI", 10), fg="#666666", pady=10,
-        )
-        self.hint.pack(fill="x")
+        # --- zone de dépôt visuelle
+        self.drop_zone = tk.Label(
+            r, text="⬇  Glissez ici vos fichiers ou dossiers",
+            font=("Segoe UI", 10), fg=self.MUTED, bg=self.PANEL,
+            pady=14, cursor="hand2")
+        self.drop_zone.pack(fill="x", padx=14, pady=8)
+        self.hint = self.drop_zone
 
-        self.txt = tk.Text(r, height=4, font=("Segoe UI", 10), wrap="word")
+        # --- progression (v1.5)
+        prog = tk.Frame(r)
+        prog.pack(fill="x", padx=14, pady=(0, 4), before=None)
+        self._prog_frame = prog
+        self.style = self.ttk_mod.Style()
+        try:
+            self.style.theme_use("clam")
+        except Exception:
+            pass
+        self._style_progbar()
+        self.pbar = self.ttk_mod.Progressbar(prog, style="Lan.Horizontal.TProgressbar",
+                                             maximum=100, value=0)
+        self.pbar.pack(fill="x")
+        prow = tk.Frame(prog)
+        prow.pack(fill="x", pady=(3, 0))
+        self.plabel = tk.Label(prow, text="", font=("Segoe UI", 9),
+                               fg=self.MUTED, bg=self.BG, anchor="w")
+        self.plabel.pack(side="left", fill="x", expand=True)
+        self.cancel_btn = tk.Button(prow, text="Annuler", bd=0, bg=self.PANEL,
+                                    fg=self.FG, padx=8, pady=2,
+                                    font=("Segoe UI", 8), cursor="hand2",
+                                    command=self.net.cancel_active)
+        self.cancel_btn.pack(side="right")
+        self.cancel_btn.pack_forget()   # caché par défaut
+
+        # --- texte + boutons
+        self.txt = tk.Text(r, height=3, font=("Segoe UI", 10), wrap="word",
+                           bd=0, highlightthickness=0, bg=self.ENTRY, fg=self.FG,
+                           insertbackground=self.FG)
         self.txt.pack(fill="x", padx=14)
         bar = tk.Frame(r)
         bar.pack(fill="x", padx=14, pady=6)
-        tk.Button(bar, text="Envoyer texte", command=self._send_text)\
-            .pack(side="left")
-        tk.Button(bar, text="Envoyer presse-papiers", command=self._send_clip)\
-            .pack(side="left", padx=6)
-        tk.Button(bar, text="Ouvrir le dossier reçu", command=self._open_dir)\
-            .pack(side="right")
+        self._btn(bar, "Envoyer texte", self._send_text).pack(side="left")
+        self._btn(bar, "Presse-papiers", self._send_clip).pack(side="left", padx=6)
+        self._btn(bar, "Dossier reçu", self._open_dir).pack(side="right")
+        self._btn(bar, "Choisir des fichiers…", self._pick_files
+                  ).pack(side="bottom", pady=(4, 0))
 
-        # bouton de secours toujours disponible
-        tk.Button(r, text="Choisir des fichiers…",
-                  command=self._pick_files).pack(pady=(0, 6))
-
-        self.status = tk.Label(r, text="", fg="#888888", anchor="w",
+        self.status = tk.Label(r, text="", fg=self.MUTED, bg=self.BG, anchor="w",
                                font=("Segoe UI", 9))
         self.status.pack(fill="x", side="bottom", padx=14, pady=(0, 8))
+
+        r.configure(bg=self.BG)
+        if self.topmost:
+            self._set_pin(True)
+
+    def _style_progbar(self):
+        self.style.configure(
+            "Lan.Horizontal.TProgressbar",
+            troughcolor=self.ENTRY, bordercolor=self.BG,
+            background=self.accent, lightcolor=self.accent,
+            darkcolor=self.accent, thickness=8)
 
     def _hook_dnd(self):
         """Active le glisser-déposer : tkinterdnd2, puis windnd, et signale l'état."""
@@ -460,25 +663,81 @@ class App:
                 self.root.drop_target_register(tkinterdnd2.DND_FILES)
                 self.root.dnd_bind("<<Drop>>", self._on_drop_dnd)
                 self._dnd_ok = True
-                self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
-                self._status(f"{APP} v{VER} — glisser-déposer actif (tkinterdnd2).")
+                self._dnd_hint = "⬇  Glissez ici vos fichiers ou dossiers"
+                self._status(f"{APP} v{VER} — glisser-déposer actif.")
                 self._render_peers(self.net.get_peers())
                 return
             except Exception as e:
                 self._dnd_hint = f"tkinterdnd2 indisponible : {e}"
-        # secours : windnd
         try:
             import windnd
             windnd.hook_drop(self.root, self._on_drop)
             self._dnd_ok = True
-            self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
-            self._status(f"{APP} v{VER} — glisser-déposer actif (windnd).")
+            self._dnd_hint = "⬇  Glissez ici vos fichiers ou dossiers"
+            self._status(f"{APP} v{VER} — glisser-déposer actif.")
         except Exception as e:
             self._dnd_ok = False
             self._dnd_hint = (f"Glisser-déposer indisponible : {e}\n"
                               "Utilisez le bouton « Choisir des fichiers… ».")
             self._status(f"Glisser-déposer indisponible : {e}")
         self._render_peers(self.net.get_peers())
+
+    # -- thème / accent ----------------------------------------------------
+
+    def _pick_accent(self):
+        tk = self.tk_mod
+        m = tk.Menu(self.root, tearoff=0, bg=self.PANEL, fg=self.FG, bd=0,
+                    activebackground=self.accent, activeforeground=self.SELFG,
+                    font=("Segoe UI", 9))
+        for name, color in ACCENTS:
+            m.add_command(label=f"{name}   ●",
+                          command=lambda c=color: self._set_accent(c))
+        m.add_separator()
+        m.add_command(label="Personnalisée…", command=self._pick_color)
+        try:
+            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        finally:
+            m.grab_release()
+
+    def _pick_color(self):
+        from tkinter import colorchooser
+        _, color = colorchooser.askcolor(
+            parent=self.root, initialcolor=self.accent,
+            title="Couleur d'accent")
+        if color:
+            self._set_accent(color)
+
+    def _set_accent(self, color):
+        self.accent = color
+        self.cfg["accent"] = color
+        save_config(self.cfg)
+        # appliqué partout
+        self.lb.config(selectbackground=color)
+        self.accent_btn.config(fg=color)
+        for b in self._btns:
+            b.config(activebackground=color)
+        self._style_progbar()
+        try:
+            from PIL import Image, ImageTk
+            self._imgtk = ImageTk.PhotoImage(make_icon_image(color))
+            self.root.iconphoto(True, self._imgtk)
+            if self.icon:
+                self.icon.icon = make_icon_image(color)
+        except Exception:
+            pass
+        self._status("Couleur d'accent mise à jour.")
+
+    # -- épinglage ---------------------------------------------------------
+
+    def _set_pin(self, on: bool):
+        self.root.attributes("-topmost", on)
+        self.pin_btn.config(fg=self.accent if on else self.MUTED)
+        self.topmost = on
+        self.cfg["topmost"] = on
+        save_config(self.cfg)
+
+    def _toggle_pin(self):
+        self._set_pin(not self.topmost)
 
     # -- barre système -----------------------------------------------------
 
@@ -491,7 +750,7 @@ class App:
                 pystray.MenuItem("Dossier reçu", self._open_dir),
                 pystray.MenuItem("Quitter", self._tray_quit),
             )
-            self.icon = pystray.Icon(APP, make_icon_image(),
+            self.icon = pystray.Icon(APP, make_icon_image(self.accent),
                                      f"{APP} v{VER}", menu)
             self.icon.run_detached()
         except Exception:
@@ -556,7 +815,6 @@ class App:
                          daemon=True).start()
 
     def _on_drop_dnd(self, event):
-        """Rappel tkinterdnd2 : event.data contient les chemins déposés."""
         try:
             paths = list(self.root.tk.splitlist(event.data))
         except Exception:
@@ -602,6 +860,8 @@ class App:
                     self._render_peers(payload)
                 elif kind == "status":
                     self._status(payload)
+                elif kind == "progress":
+                    self._render_progress(*payload)
                 elif kind == "text":
                     self._got_text(*payload)
                 elif kind == "notify":
@@ -626,6 +886,16 @@ class App:
                 text="Aucune machine détectée…\nLancez LanDrop sur un autre PC du réseau.")
         else:
             self.hint.config(text=self._dnd_hint)
+
+    def _render_progress(self, frac, text):
+        if frac is None:
+            self.pbar.config(value=0)
+            self.plabel.config(text="")
+            self.cancel_btn.pack_forget()
+        else:
+            self.pbar.config(value=frac * 100)
+            self.plabel.config(text=text)
+            self.cancel_btn.pack(side="right")
 
     def _status(self, msg):
         self.status.config(text=msg)
