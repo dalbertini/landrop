@@ -3,13 +3,13 @@
 """
 LanDrop — transfert de fichiers et de texte sur le réseau local.
 
-Esprit Dukto R6, en moderne et minimal :
+Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * découverte automatique des machines (broadcast UDP dirigé)
   * transfert direct TCP, rapide (stream 1 Mo)
-  * glisser-déposer de fichiers ou dossiers (tkinterdnd2, windnd en secours)
-  * envoi/réception de texte et du presse-papiers
+  * glisser-déposer directement sur la tuile d'une machine
+  * envoi de texte / presse-papiers (clic droit sur une machine)
+  * diode rouge = premier plan, éteinte sinon (cliquable)
   * icône dans la barre système
-  * thème sombre, accent configurable, progression et vitesse (v1.5)
 
 Aucune donnée ne sort du réseau local. Aucun compte. Aucun serveur.
 """
@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.5"
+VER = "1.6"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -34,11 +34,21 @@ PEER_TIMEOUT = 12         # secondes avant qu'un pair disparaisse
 MY_NAME = platform.node() or "PC"
 MY_ID = f"{MY_NAME}/{os.getusername() if hasattr(os, 'getusername') else ''}"
 
-ACCENTS = [
-    ("Bleu", "#3478f6"), ("Vert", "#2ecc71"), ("Orange", "#e67e22"),
-    ("Violet", "#9b59b3"), ("Rouge", "#e74c3c"), ("Turquoise", "#1abc9c"),
-    ("Rose", "#e84393"),
-]
+# ------- palette badge (recette overlay HWiNFO : plateau + transparentcolor)
+BG_T = "#010203"          # couleur "transparente" (jamais utilisée ailleurs)
+PANEL = "#2b2d31"         # plateau
+FG = "#e3e5e8"            # texte principal
+MUTED = "#9aa0a6"         # texte secondaire
+LED_ON = "#e74c3c"        # diode : rouge = premier plan
+LED_OFF = "#3a3d42"       # diode éteinte
+LOGO_COLORS = ["#3478f6", "#2ecc71", "#e67e22", "#9b59b3",
+               "#1abc9c", "#e84393", "#f1c40f", "#e74c3c"]
+
+W = 250                   # largeur du badge (px)
+HEADER = 32               # hauteur de l'en-tête (diode + titre)
+ROW = 46                  # hauteur d'une tuile machine
+PAD = 10                  # marge interne
+RADIUS = 10               # rayon des coins du plateau
 
 # Dossier où atterrissent les fichiers reçus
 def recv_dir() -> Path:
@@ -85,24 +95,6 @@ def human(n: float) -> str:
     return f"{x:.1f} To".replace(".", ",")
 
 
-def fmt_speed(bps: float) -> str:
-    if bps >= 1 << 20:
-        return f"{bps / (1 << 20):.1f} Mo/s".replace(".", ",")
-    if bps >= 1024:
-        return f"{bps / 1024:.0f} Ko/s"
-    return f"{bps:.0f} o/s"
-
-
-def fmt_eta(sec) -> str:
-    if sec is None or sec < 0 or sec > 24 * 3600:
-        return ""
-    if sec < 60:
-        return f"≈ {int(sec)} s"
-    if sec < 3600:
-        return f"≈ {int(sec // 60)} min {int(sec % 60):02d} s"
-    return f"≈ {int(sec // 3600)} h {int((sec % 3600) // 60):02d}"
-
-
 def sanitize_rel(name: str) -> Path:
     """Nettoie un chemin relatif reçu (anti traversal, caractères interdits)."""
     parts = []
@@ -129,12 +121,9 @@ def unique_path(dest: Path) -> Path:
 
 def lan_broadcast_addr() -> str:
     """
-    Adresse de broadcast *dirigée* du réseau principal (ex. 192.168.1.255).
-
-    Émettre vers 255.255.255.255 envoie sur TOUTES les interfaces, y compris
-    les cartes virtuelles (VirtualBox, WSL, Hyper-V, VPN), ce qui peut
-    provoquer une tempête de broadcast. On cible uniquement le vrai réseau
-    local.
+    Broadcast *dirigé* du réseau principal (ex. 192.168.1.255).
+    255.255.255.255 part sur toutes les interfaces, cartes virtuelles
+    comprises, et peut perturber certains routeurs.
     """
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -148,25 +137,30 @@ def lan_broadcast_addr() -> str:
     return "255.255.255.255"
 
 
+def logo_color(peer_id: str) -> str:
+    return LOGO_COLORS[hash(peer_id) % len(LOGO_COLORS)]
+
+
+def initials(name: str) -> str:
+    parts = [p for p in name.replace("-", " ").split() if p]
+    return ("".join(p[0] for p in parts[:2]) or name[:2] or "?").upper()
+
+
 # --------------------------------------------------------------------- réseau
 
 class Net:
-    """Découverte UDP + serveur TCP + envois, avec progression et annulation."""
+    """Découverte UDP + serveur TCP + envois, avec annulation."""
 
-    def __init__(self, on_peers, on_text, on_status, on_notify, on_progress=None):
+    def __init__(self, on_peers, on_text, on_notify):
         self.on_peers = on_peers        # [(name, ip, tcp, id)]
         self.on_text = on_text          # (text, from_name)
-        self.on_status = on_status      # str
         self.on_notify = on_notify      # (title, message)
-        self.on_progress = on_progress  # (frac 0..1 | None, texte) ; None = inactif
         self.running = False
         self.peers = {}                 # id -> {name, ip, tcp, ts}
         self.lock = threading.Lock()
         self.tcp_port = TCP_BASE
         self._active = None             # socket du transfert en cours
         self._cancelled = False
-
-    # -- démarrage ---------------------------------------------------------
 
     def start(self):
         self.running = True
@@ -179,8 +173,6 @@ class Net:
     def stop(self):
         self.running = False
 
-    # -- annulation ---------------------------------------------------------
-
     def cancel_active(self):
         """Annule le transfert en cours (envoi ou réception)."""
         self._cancelled = True
@@ -190,10 +182,6 @@ class Net:
                 s.close()
             except OSError:
                 pass
-
-    def _progress(self, frac, text):
-        if self.on_progress:
-            self.on_progress(frac, text)
 
     # -- découverte --------------------------------------------------------
 
@@ -207,7 +195,7 @@ class Net:
         try:
             s.bind(("", UDP_PORT))
         except OSError:
-            self.on_status("Port découverte occupé, LanDrop ne voit personne.")
+            self.on_notify("LanDrop", "Port découverte occupé.")
             return
         s.settimeout(0.5)
         bcast = lan_broadcast_addr()
@@ -316,10 +304,6 @@ class Net:
             if header.get("type") != "files":
                 return
             files = header.get("files", [])
-            grand_total = sum(int(fi["size"]) for fi in files)
-            received = 0
-            t_last = time.time()
-            b_last = 0
             for i, fi in enumerate(files):
                 raw = f.read(8)
                 if len(raw) != 8:
@@ -328,50 +312,37 @@ class Net:
                 rel = sanitize_rel(fi["name"])
                 size = int(fi["size"])
                 if prefix != size:
-                    self.on_status("Flux incohérent, abandon.")
                     return
                 dest = unique_path(recv_dir() / rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 remaining = size
-                with open(dest, "wb") as out:
-                    while remaining > 0:
-                        b = f.read(min(CHUNK, remaining))
-                        if not b:
-                            break
-                        out.write(b)
-                        remaining -= len(b)
-                        received += len(b)
-                        now = time.time()
-                        if now - t_last >= 0.3 and grand_total:
-                            dt = now - t_last
-                            speed = (received - b_last) / dt
-                            frac = received / grand_total
-                            self._progress(frac, (
-                                f"Réception de {header.get('from', '?')} — "
-                                f"{int(frac * 100)} % — {fmt_speed(speed)} — "
-                                f"{human(received)}/{human(grand_total)} — "
-                                f"{fmt_eta((grand_total - received) / max(speed, 1))}"
-                            ))
-                            t_last = now
-                            b_last = received
+                try:
+                    with open(dest, "wb") as out:
+                        while remaining > 0:
+                            b = f.read(min(CHUNK, remaining))
+                            if not b:
+                                break
+                            out.write(b)
+                            remaining -= len(b)
+                except Exception:
+                    remaining = 1   # connexion coupée : force la voie "interrompu"
                 if remaining:
-                    dest.unlink(missing_ok=True)
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     if self._cancelled:
-                        self.on_status("Réception annulée.")
-                        self._progress(None, "")
+                        self.on_notify("Réception", "Annulée.")
                     else:
-                        self.on_status(f"Transfert interrompu : {rel.name}")
-                        self._progress(None, "")
+                        self.on_notify("LanDrop", f"Transfert interrompu : {rel.name}")
                     return
-            self.on_notify(
-                "Fichiers reçus",
-                f"{human(grand_total)} de {header.get('from', 'Inconnu')}",
-            )
-            self.on_status("Réception terminée")
-            self._progress(None, "")
+                self.on_notify(
+                    "Fichier reçu",
+                    f"{rel.name} ({human(size)}) de {header.get('from', 'Inconnu')}",
+                )
+            self.on_notify("Réception", "Terminée.")
         except Exception as e:
-            self.on_status(f"Erreur de réception : {e}")
-            self._progress(None, "")
+            self.on_notify("LanDrop", f"Erreur de réception : {e}")
         finally:
             with self.lock:
                 self._active = None
@@ -401,10 +372,8 @@ class Net:
         try:
             items = self._collect(paths)
             if not items:
-                self.on_status("Rien à envoyer.")
                 return
             total = sum(s for _, _, s in items)
-            self.on_status(f"Connexion à {name}…")
             sock = socket.create_connection((ip, port), timeout=5)
             with self.lock:
                 self._active = sock
@@ -415,9 +384,6 @@ class Net:
                     "files": [{"name": r, "size": s} for r, _, s in items],
                 }
                 sock.sendall(json.dumps(header).encode("utf-8") + b"\n")
-                sent = 0
-                t_last = time.time()
-                b_last = 0
                 for rel, p, size in items:
                     sock.sendall(struct.pack(">Q", size))
                     with open(p, "rb") as f:
@@ -426,38 +392,21 @@ class Net:
                             if not b:
                                 break
                             sock.sendall(b)
-                            sent += len(b)
-                            now = time.time()
-                            if now - t_last >= 0.3 and total:
-                                dt = now - t_last
-                                speed = (sent - b_last) / dt
-                                frac = sent / total
-                                self._progress(frac, (
-                                    f"Envoi vers {name} — "
-                                    f"{int(frac * 100)} % — {fmt_speed(speed)} — "
-                                    f"{human(sent)}/{human(total)} — "
-                                    f"{fmt_eta((total - sent) / max(speed, 1))}"
-                                ))
-                                t_last = now
-                                b_last = sent
             with self.lock:
                 self._active = None
-            if self._cancelled:
-                self.on_status("Envoi annulé.")
-            else:
+            if not self._cancelled:
                 self.on_notify("Envoi terminé", f"{human(total)} envoyés à {name}")
-                self.on_status("Envoi terminé")
-            self._progress(None, "")
+            else:
+                self.on_notify("LanDrop", "Envoi annulé.")
         except Exception as e:
             with self.lock:
                 self._active = None
             if self._cancelled:
-                self.on_status("Envoi annulé.")
+                self.on_notify("LanDrop", "Envoi annulé.")
             else:
-                self.on_status(f"Échec de l'envoi : {e}")
-            self._progress(None, "")
+                self.on_notify("LanDrop", f"Échec de l'envoi : {e}")
 
-    def send_text(self, peer, text, kind="text"):
+    def send_text(self, peer, text):
         name, ip, port, _ = peer
         try:
             with socket.create_connection((ip, port), timeout=5) as sock:
@@ -468,7 +417,7 @@ class Net:
                 sock.sendall(json.dumps(header).encode("utf-8") + b"\n")
             self.on_notify("Texte envoyé", f"Vers {name}")
         except Exception as e:
-            self.on_status(f"Échec de l'envoi du texte : {e}")
+            self.on_notify("LanDrop", f"Échec de l'envoi du texte : {e}")
 
 
 # ---------------------------------------------------------------- interface
@@ -484,21 +433,14 @@ def make_icon_image(accent="#3478f6"):
     return img
 
 
-class App:
-    # -------------------------------------------------- palette du thème sombre
-    BG = "#1e1f22"        # fond de fenêtre
-    PANEL = "#2b2d31"     # boutons, surfaces
-    ENTRY = "#232428"     # champs, liste
-    FG = "#e3e5e8"        # texte principal
-    MUTED = "#9aa0a6"     # texte secondaire
-    SELFG = "#ffffff"     # texte sélectionné
+class Badge:
+    """Badge sans bordure : plateau arrondi, diode, tuiles machines."""
 
     def __init__(self):
         self.cfg = load_config()
-        self.accent = self.cfg.get("accent", "#3478f6")
-        self.topmost = bool(self.cfg.get("topmost", False))
+        self.topmost = bool(self.cfg.get("topmost", True))
+        self.alpha = float(self.cfg.get("alpha", 0.95))
 
-        # tkinterdnd2 en priorité (Tk étendu), tk.Tk en secours.
         self._has_tkdnd = False
         try:
             import tkinterdnd2
@@ -509,307 +451,265 @@ class App:
             self.root = tk.Tk()
 
         import tkinter as tk
-        import tkinter.ttk as ttk
-        self.tk_mod = tk
-        self.ttk_mod = ttk
+        self.tk = tk
+        self.root.overrideredirect(True)
         self.root.title(f"{APP} v{VER}")
-        self.root.geometry("400x560")
-        self.root.minsize(340, 460)
+        self.root.configure(bg=BG_T)
+        try:
+            self.root.attributes("-transparentcolor", BG_T)
+            self.root.attributes("-alpha", self.alpha)
+        except Exception:
+            pass
+        self.root.attributes("-topmost", self.topmost)
+
         self.q = queue.Queue()
-        self._dnd_ok = False
-        self._dnd_hint = "Glissez ici vos fichiers ou dossiers"
         self.net = Net(
-            on_peers=lambda lst: self.q.put(("peers", lst)),
+            on_peers=lambda lst: self.q.put(lst),
             on_text=lambda t, f: self.q.put(("text", (t, f))),
-            on_status=lambda s: self.q.put(("status", s)),
             on_notify=lambda ti, m: self.q.put(("notify", (ti, m))),
-            on_progress=lambda fr, tx: self.q.put(("progress", (fr, tx))),
         )
-        self._build_ui()
+        self.rows = []              # [(peer, y0, y1, tags)]
+        self._drag = None
+
+        self.canvas = tk.Canvas(self.root, bg=BG_T, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self._bind_canvas()
+
         self._start_tray()
         try:
             self.net.start()
         except OSError as e:
-            self._status(f"Erreur réseau : {e}")
-        self.root.protocol("WM_DELETE_WINDOW", self._hide)
-        self.root.after(500, self._hook_dnd)
+            self.on_notify("LanDrop", f"Erreur réseau : {e}")
+
+        self._apply_pos()
+        self._layout()
         self.root.after(300, self._poll)
-        self.root.after(1000, self._refresh_peers)
-        self._status(f"{APP} v{VER} — recherche des machines…")
-
-    # -- construction ------------------------------------------------------
-
-    def _btn(self, parent, text, command, **kw):
-        b = self.tk_mod.Button(
-            parent, text=text, command=command,
-            bg=self.PANEL, fg=self.FG, bd=0, padx=10, pady=5,
-            activebackground=self.accent, activeforeground=self.SELFG,
-            font=("Segoe UI", 9), cursor="hand2", **kw)
-        self._btns.append(b)
-        return b
-
-    def _build_ui(self):
-        tk = self.tk_mod
-        r = self.root
-        self._btns = []
-        try:
-            from PIL import Image, ImageTk
-            self._imgtk = ImageTk.PhotoImage(make_icon_image(self.accent))
-            r.iconphoto(True, self._imgtk)
-        except Exception:
-            pass
-
-        # --- en-tête : titre, épinglage, accent, version
-        head = tk.Frame(r)
-        head.pack(fill="x", padx=14, pady=(12, 2))
-        self._head = head
-        tk.Label(head, text="LanDrop", font=("Segoe UI", 13, "bold"),
-                 fg=self.FG, bg=self.BG).pack(side="left")
-        tk.Label(head, text="Machines à proximité",
-                 font=("Segoe UI", 9), fg=self.MUTED, bg=self.BG
-                 ).pack(side="left", padx=(8, 0), pady=(4, 0))
-        self.ver_lbl = tk.Label(head, text=f"v{VER}", font=("Segoe UI", 9),
-                                fg=self.MUTED, bg=self.BG)
-        self.ver_lbl.pack(side="right", pady=(4, 0))
-        # épinglage (toujours au premier plan)
-        self.pin_btn = tk.Button(
-            head, text="📌", bd=0, bg=self.BG, fg=self.MUTED,
-            font=("Segoe UI", 11), cursor="hand2", relief="flat",
-            command=self._toggle_pin)
-        self.pin_btn.pack(side="right", padx=4)
-        # couleur d'accent
-        self.accent_btn = tk.Button(
-            head, text="●", bd=0, bg=self.BG, fg=self.accent,
-            font=("Segoe UI", 14), cursor="hand2", relief="flat",
-            command=self._pick_accent)
-        self.accent_btn.pack(side="right")
-
-        # --- liste des machines
-        self.lb = tk.Listbox(r, height=6, activestyle="none",
-                             font=("Segoe UI", 10), bd=0,
-                             highlightthickness=0, relief="flat",
-                             selectbackground=self.accent,
-                             selectforeground=self.SELFG,
-                             bg=self.ENTRY, fg=self.FG)
-        self.lb.pack(fill="both", expand=True, padx=14, pady=(6, 0))
-        self.lb.bind("<<ListboxSelect>>", lambda e: self._pick_peer())
-
-        # --- zone de dépôt visuelle
-        self.drop_zone = tk.Label(
-            r, text="⬇  Glissez ici vos fichiers ou dossiers",
-            font=("Segoe UI", 10), fg=self.MUTED, bg=self.PANEL,
-            pady=14, cursor="hand2")
-        self.drop_zone.pack(fill="x", padx=14, pady=8)
-        self.hint = self.drop_zone
-
-        # --- progression (v1.5)
-        prog = tk.Frame(r)
-        prog.pack(fill="x", padx=14, pady=(0, 4), before=None)
-        self._prog_frame = prog
-        self.style = self.ttk_mod.Style()
-        try:
-            self.style.theme_use("clam")
-        except Exception:
-            pass
-        self._style_progbar()
-        self.pbar = self.ttk_mod.Progressbar(prog, style="Lan.Horizontal.TProgressbar",
-                                             maximum=100, value=0)
-        self.pbar.pack(fill="x")
-        prow = tk.Frame(prog)
-        prow.pack(fill="x", pady=(3, 0))
-        self.plabel = tk.Label(prow, text="", font=("Segoe UI", 9),
-                               fg=self.MUTED, bg=self.BG, anchor="w")
-        self.plabel.pack(side="left", fill="x", expand=True)
-        self.cancel_btn = tk.Button(prow, text="Annuler", bd=0, bg=self.PANEL,
-                                    fg=self.FG, padx=8, pady=2,
-                                    font=("Segoe UI", 8), cursor="hand2",
-                                    command=self.net.cancel_active)
-        self.cancel_btn.pack(side="right")
-        self.cancel_btn.pack_forget()   # caché par défaut
-
-        # --- texte + boutons
-        self.txt = tk.Text(r, height=3, font=("Segoe UI", 10), wrap="word",
-                           bd=0, highlightthickness=0, bg=self.ENTRY, fg=self.FG,
-                           insertbackground=self.FG)
-        self.txt.pack(fill="x", padx=14)
-        bar = tk.Frame(r)
-        bar.pack(fill="x", padx=14, pady=6)
-        self._btn(bar, "Envoyer texte", self._send_text).pack(side="left")
-        self._btn(bar, "Presse-papiers", self._send_clip).pack(side="left", padx=6)
-        self._btn(bar, "Dossier reçu", self._open_dir).pack(side="right")
-        self._btn(bar, "Choisir des fichiers…", self._pick_files
-                  ).pack(side="bottom", pady=(4, 0))
-
-        self.status = tk.Label(r, text="", fg=self.MUTED, bg=self.BG, anchor="w",
-                               font=("Segoe UI", 9))
-        self.status.pack(fill="x", side="bottom", padx=14, pady=(0, 8))
-
-        r.configure(bg=self.BG)
         if self.topmost:
-            self._set_pin(True)
+            self.root.after(15000, self._reassert_topmost)
 
-    def _style_progbar(self):
-        self.style.configure(
-            "Lan.Horizontal.TProgressbar",
-            troughcolor=self.ENTRY, bordercolor=self.BG,
-            background=self.accent, lightcolor=self.accent,
-            darkcolor=self.accent, thickness=8)
-
-    def _hook_dnd(self):
-        """Active le glisser-déposer : tkinterdnd2, puis windnd, et signale l'état."""
-        if self._has_tkdnd:
-            try:
+        # glisser-déposer
+        try:
+            if self._has_tkdnd:
                 import tkinterdnd2
                 self.root.drop_target_register(tkinterdnd2.DND_FILES)
                 self.root.dnd_bind("<<Drop>>", self._on_drop_dnd)
-                self._dnd_ok = True
-                self._dnd_hint = "⬇  Glissez ici vos fichiers ou dossiers"
-                self._status(f"{APP} v{VER} — glisser-déposer actif.")
-                self._render_peers(self.net.get_peers())
-                return
-            except Exception as e:
-                self._dnd_hint = f"tkinterdnd2 indisponible : {e}"
-        try:
-            import windnd
-            windnd.hook_drop(self.root, self._on_drop)
-            self._dnd_ok = True
-            self._dnd_hint = "⬇  Glissez ici vos fichiers ou dossiers"
-            self._status(f"{APP} v{VER} — glisser-déposer actif.")
-        except Exception as e:
-            self._dnd_ok = False
-            self._dnd_hint = (f"Glisser-déposer indisponible : {e}\n"
-                              "Utilisez le bouton « Choisir des fichiers… ».")
-            self._status(f"Glisser-déposer indisponible : {e}")
-        self._render_peers(self.net.get_peers())
-
-    # -- thème / accent ----------------------------------------------------
-
-    def _pick_accent(self):
-        tk = self.tk_mod
-        m = tk.Menu(self.root, tearoff=0, bg=self.PANEL, fg=self.FG, bd=0,
-                    activebackground=self.accent, activeforeground=self.SELFG,
-                    font=("Segoe UI", 9))
-        for name, color in ACCENTS:
-            m.add_command(label=f"{name}   ●",
-                          command=lambda c=color: self._set_accent(c))
-        m.add_separator()
-        m.add_command(label="Personnalisée…", command=self._pick_color)
-        try:
-            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
-        finally:
-            m.grab_release()
-
-    def _pick_color(self):
-        from tkinter import colorchooser
-        _, color = colorchooser.askcolor(
-            parent=self.root, initialcolor=self.accent,
-            title="Couleur d'accent")
-        if color:
-            self._set_accent(color)
-
-    def _set_accent(self, color):
-        self.accent = color
-        self.cfg["accent"] = color
-        save_config(self.cfg)
-        # appliqué partout
-        self.lb.config(selectbackground=color)
-        self.accent_btn.config(fg=color)
-        for b in self._btns:
-            b.config(activebackground=color)
-        self._style_progbar()
-        try:
-            from PIL import Image, ImageTk
-            self._imgtk = ImageTk.PhotoImage(make_icon_image(color))
-            self.root.iconphoto(True, self._imgtk)
-            if self.icon:
-                self.icon.icon = make_icon_image(color)
+            else:
+                import windnd
+                windnd.hook_drop(self.root, lambda fs: self._on_drop(fs))
         except Exception:
-            pass
-        self._status("Couleur d'accent mise à jour.")
+            self.on_notify("LanDrop", "Glisser-déposer indisponible.")
 
-    # -- épinglage ---------------------------------------------------------
+    # -- dessin ------------------------------------------------------------
 
-    def _set_pin(self, on: bool):
-        self.root.attributes("-topmost", on)
-        self.pin_btn.config(fg=self.accent if on else self.MUTED)
-        self.topmost = on
-        self.cfg["topmost"] = on
-        save_config(self.cfg)
+    def _rounded_plate(self, w, h):
+        c = self.canvas
+        kw = dict(fill=PANEL, outline="")
+        r = RADIUS
+        c.create_rectangle(r, 0, w - r, h, **kw)
+        c.create_rectangle(0, r, w, h - r, **kw)
+        for cx, cy in ((r, r), (w - r, r), (r, h - r), (w - r, h - r)):
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, **kw)
 
-    def _toggle_pin(self):
-        self._set_pin(not self.topmost)
+    def _layout(self):
+        peers = self.net.get_peers()
+        c = self.canvas
+        c.delete("all")
+        h = HEADER + len(peers) * ROW + PAD + 6
+        if not peers:
+            h = HEADER + 2 * ROW + PAD + 6
+        self.root.geometry(f"{W}x{h}")
+        c.config(width=W, height=h)
+        self._rounded_plate(W, h)
 
-    # -- barre système -----------------------------------------------------
+        # en-tête : diode + titre
+        led = LED_ON if self.topmost else LED_OFF
+        self.led_items = [
+            c.create_oval(12, HEADER // 2 - 5, 22, HEADER // 2 + 5,
+                         fill=led, outline=""),
+        ]
+        for it in self.led_items:
+            c.tag_bind(it, "<Button-1>", self._toggle_pin)
+            c.tag_bind(it, "<Enter>", lambda e: c.config(cursor="hand2"))
+            c.tag_bind(it, "<Leave>", lambda e: c.config(cursor=""))
+        c.create_text(32, HEADER // 2, anchor="w",
+                      text=f"LanDrop  v{VER}",
+                      font=("Segoe UI", 8), fill=MUTED)
 
-    def _start_tray(self):
-        try:
-            import pystray
-            menu = pystray.Menu(
-                pystray.MenuItem("Afficher LanDrop", self._tray_show, default=True),
-                pystray.MenuItem(f"À propos (v{VER})", self._about),
-                pystray.MenuItem("Dossier reçu", self._open_dir),
-                pystray.MenuItem("Quitter", self._tray_quit),
-            )
-            self.icon = pystray.Icon(APP, make_icon_image(self.accent),
-                                     f"{APP} v{VER}", menu)
-            self.icon.run_detached()
-        except Exception:
-            self.icon = None
+        # tuiles machines
+        self.rows = []
+        y = HEADER
+        if not peers:
+            c.create_text(W // 2, HEADER + ROW, text="Aucune machine détectée…",
+                          font=("Segoe UI", 8), fill=MUTED)
+        for peer in peers:
+            name, ip, _tcp, pid = peer
+            y1 = y + ROW
+            color = logo_color(pid)
+            # pastille logo
+            lx, ly = PAD + 4, y + (ROW - 28) // 2
+            c.create_rectangle(lx, ly, lx + 28, ly + 28, fill=color, outline="")
+            c.create_text(lx + 14, ly + 14, text=initials(name),
+                          font=("Segoe UI Semibold", 10), fill="#ffffff")
+            # nom + ip
+            tx = lx + 38
+            c.create_text(tx, y + ROW // 2 - 7, anchor="w", text=name,
+                          font=("Segoe UI Semibold", 10), fill=FG)
+            c.create_text(tx, y + ROW // 2 + 9, anchor="w", text=ip,
+                          font=("Segoe UI", 8), fill=MUTED)
+            # zone cliquable
+            tag = f"row{len(self.rows)}"
+            c.create_rectangle(0, y, W, y1, fill="", outline="", tags=tag)
+            c.tag_bind(tag, "<Button-1>", lambda e, p=peer: self._select(p))
+            c.tag_bind(tag, "<Button-3>", lambda e, p=peer: self._row_menu(e, p))
+            c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+            c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+            self.rows.append((peer, y, y1))
+            y = y1
 
-    def _about(self, *a):
-        self._notify(f"{APP} v{VER}",
-                     "Transfert LAN local, esprit Dukto. MIT.")
+    # -- interactions ------------------------------------------------------
 
-    def _tray_show(self, *a):
-        self.root.after(0, lambda: (self.root.deiconify(), self.root.lift()))
+    def _bind_canvas(self):
+        c = self.canvas
+        c.bind("<Button-1>", self._on_click)
+        c.bind("<B1-Motion>", self._on_drag)
+        c.bind("<ButtonRelease-1>", self._on_release)
+        c.bind("<Button-3>", self._on_rightclick)
 
-    def _open_dir(self, *a):
-        import subprocess
-        d = recv_dir()
-        self.root.after(0, lambda: subprocess.Popen(["explorer", str(d)]))
+    def _on_click(self, e):
+        # démarre le déplacement si on n'a pas cliqué une tuile/la diode
+        self._drag = (e.x_root - self.root.winfo_rootx(),
+                      e.y_root - self.root.winfo_rooty())
 
-    def _tray_quit(self, *a):
-        self.root.after(0, self._quit)
+    def _on_drag(self, e):
+        if not self._drag:
+            return
+        dx, dy = self._drag
+        x = e.x_root - dx
+        y = e.y_root - dy
+        self.root.geometry(f"+{x}+{y}")
 
-    def _hide(self):
-        self.root.withdraw()
-        if self.icon:
+    def _on_release(self, e):
+        if self._drag:
+            self._drag = None
+            self.cfg["pos"] = [self.root.winfo_rootx(), self.root.winfo_rooty()]
+            save_config(self.cfg)
+
+    def _apply_pos(self):
+        pos = self.cfg.get("pos")
+        if pos:
             try:
-                self.icon.notify("LanDrop reste actif dans la barre système.",
-                                 "LanDrop")
+                self.root.geometry(f"+{int(pos[0])}+{int(pos[1])}")
             except Exception:
                 pass
 
-    def _quit(self):
-        self.net.stop()
-        if self.icon:
-            self.icon.stop()
-        self.root.destroy()
+    def _select(self, peer):
+        self.selected = peer
+        self.on_notify("LanDrop", f"Destinataire : {peer[0]}")
 
-    # -- actions -----------------------------------------------------------
-
-    def _current_peer(self):
-        sel = self.lb.curselection()
-        peers = self.net.get_peers()
-        if sel:
-            i = sel[0]
-            if i < len(peers):
-                return peers[i]
-        if len(peers) == 1:
-            return peers[0]
+    def _peer_at(self, y):
+        for peer, y0, y1 in self.rows:
+            if y0 <= y < y1:
+                return peer
         return None
 
-    def _pick_peer(self):
-        self._status(self._peer_desc())
+    def _target(self, y=None):
+        if y is not None:
+            p = self._peer_at(y)
+            if p:
+                return p
+        if len(self.rows) == 1:
+            return self.rows[0][0]
+        return None
 
-    def _peer_desc(self):
-        p = self._current_peer()
-        return f"Destinataire : {p[0]} ({p[1]})" if p else "Aucun destinataire sélectionné"
+    def _on_rightclick(self, e):
+        p = self._peer_at(e.y)
+        if p:
+            self._row_menu(e, p)
+        else:
+            self._plate_menu(e)
+
+    def _row_menu(self, e, peer):
+        m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
+                         activebackground=LED_ON, activeforeground="#fff",
+                         font=("Segoe UI", 9))
+        m.add_command(label=f"Envoyer du texte à {peer[0]}…",
+                      command=lambda: self._ask_text(peer))
+        m.add_command(label=f"Envoyer le presse-papiers à {peer[0]}",
+                      command=lambda: self._send_clip(peer))
+        m.add_separator()
+        m.add_command(label="Dossier reçu", command=self._open_dir)
+        m.add_command(label="Quitter", command=self._quit)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _plate_menu(self, e):
+        m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
+                         activebackground=LED_ON, activeforeground="#fff",
+                         font=("Segoe UI", 9))
+        if self.topmost:
+            m.add_command(label="Diode : au premier plan ✓", command=self._toggle_pin)
+        else:
+            m.add_command(label="Diode : mettre au premier plan", command=self._toggle_pin)
+        m.add_command(label="Transparence +", command=lambda: self._alpha(+0.1))
+        m.add_command(label="Transparence −", command=lambda: self._alpha(-0.1))
+        m.add_separator()
+        m.add_command(label="Dossier reçu", command=self._open_dir)
+        m.add_command(label="Quitter", command=self._quit)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _ask_text(self, peer):
+        from tkinter import simpledialog
+        text = simpledialog.askstring(
+            "LanDrop", f"Texte à envoyer à {peer[0]} :", parent=self.root)
+        if text:
+            threading.Thread(target=self.net.send_text, args=(peer, text),
+                            daemon=True).start()
+
+    def _send_clip(self, peer):
+        try:
+            text = self.root.clipboard_get()
+        except Exception:
+            self.on_notify("LanDrop", "Presse-papiers vide.")
+            return
+        threading.Thread(target=self.net.send_text, args=(peer, text),
+                        daemon=True).start()
+
+    def _alpha(self, d):
+        self.alpha = min(1.0, max(0.4, self.alpha + d))
+        self.cfg["alpha"] = self.alpha
+        save_config(self.cfg)
+        try:
+            self.root.attributes("-alpha", self.alpha)
+        except Exception:
+            pass
+
+    # -- diode / premier plan ----------------------------------------------
+
+    def _toggle_pin(self, *a):
+        self.topmost = not self.topmost
+        self.cfg["topmost"] = self.topmost
+        save_config(self.cfg)
+        self.root.attributes("-topmost", self.topmost)
+        self._layout()
+
+    def _reassert_topmost(self):
+        """Windows ne garantit pas le topmost dans le temps (leçon overlay)."""
+        if self.topmost and self.net.running:
+            self.root.attributes("-topmost", True)
+        self.root.after(15000, self._reassert_topmost)
+
+    # -- glisser-déposer ----------------------------------------------------
 
     def _on_drop(self, files):
-        peer = self._current_peer()
+        y = self.root.winfo_pointery() - self.root.winfo_rooty()
+        peer = self._target(y)
         if not peer:
-            self._status("Sélectionnez d'abord une machine dans la liste.")
+            self.on_notify("LanDrop", "Déposez sur la tuile d'une machine.")
             return
         threading.Thread(target=self.net.send_files, args=(peer, files),
                          daemon=True).start()
@@ -822,107 +722,103 @@ class App:
         if paths:
             self._on_drop(paths)
 
-    def _pick_files(self):
-        from tkinter import filedialog
-        paths = filedialog.askopenfilenames(parent=self.root)
-        if paths:
-            self._on_drop(list(paths))
+    # -- barre système ------------------------------------------------------
 
-    def _send_text(self):
-        text = self.txt.get("1.0", "end").strip()
-        peer = self._current_peer()
-        if not text or not peer:
-            self._status(self._peer_desc() if not peer else "Texte vide.")
-            return
-        threading.Thread(target=self.net.send_text, args=(peer, text),
-                         daemon=True).start()
-
-    def _send_clip(self):
+    def _start_tray(self):
         try:
-            text = self.root.clipboard_get()
+            import pystray
+            menu = pystray.Menu(
+                pystray.MenuItem("Envoyer le presse-papiers…", self._tray_clip),
+                pystray.MenuItem("Dossier reçu", self._open_dir),
+                pystray.MenuItem(f"À propos (v{VER})", self._about),
+                pystray.MenuItem("Quitter", self._tray_quit),
+            )
+            self.icon = pystray.Icon(APP, make_icon_image(),
+                                     f"{APP} v{VER}", menu)
+            self.icon.run_detached()
         except Exception:
-            self._status("Presse-papiers vide.")
+            self.icon = None
+
+    def _tray_clip(self, *a):
+        peers = self.net.get_peers()
+        if not peers:
+            self.on_notify("LanDrop", "Aucune machine détectée.")
             return
-        peer = self._current_peer()
-        if not peer:
-            self._status(self._peer_desc())
-            return
-        threading.Thread(target=self.net.send_text, args=(peer, text),
-                         daemon=True).start()
+        if len(peers) == 1:
+            self._send_clip(peers[0])
+        else:
+            self.root.after(0, lambda: self._choose_peer_then(
+                lambda p: self._send_clip(p)))
+
+    def _choose_peer_then(self, cb):
+        peers = self.net.get_peers()
+        m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
+                         activebackground=LED_ON, activeforeground="#fff",
+                         font=("Segoe UI", 9))
+        for p in peers:
+            m.add_command(label=f"{p[0]} ({p[1]})",
+                          command=lambda p=p: cb(p))
+        m.add_command(label="Annuler", command=m.destroy)
+        try:
+            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        finally:
+            m.grab_release()
+
+    def _about(self, *a):
+        self.on_notify(f"{APP} v{VER}", "Badge de transfert LAN, esprit Dukto. MIT.")
+
+    def _open_dir(self, *a):
+        import subprocess
+        d = recv_dir()
+        self.root.after(0, lambda: subprocess.Popen(["explorer", str(d)]))
+
+    def _tray_quit(self, *a):
+        self.root.after(0, self._quit)
+
+    def _quit(self):
+        self.net.stop()
+        if self.icon:
+            self.icon.stop()
+        self.root.destroy()
+
+    # -- notifications ------------------------------------------------------
+
+    def on_notify(self, title, msg):
+        self.q.put(("notify", (title, msg)))
 
     # -- pompe d'événements --------------------------------------------------
 
     def _poll(self):
         try:
             while True:
-                kind, payload = self.q.get_nowait()
-                if kind == "peers":
-                    self._render_peers(payload)
-                elif kind == "status":
-                    self._status(payload)
-                elif kind == "progress":
-                    self._render_progress(*payload)
-                elif kind == "text":
-                    self._got_text(*payload)
-                elif kind == "notify":
-                    self._notify(*payload)
+                item = self.q.get_nowait()
+                if isinstance(item, list):
+                    self._layout()
+                else:
+                    kind, payload = item
+                    if kind == "notify":
+                        title, msg = payload
+                        if self.icon:
+                            try:
+                                self.icon.notify(msg, title)
+                            except Exception:
+                                pass
+                    elif kind == "text":
+                        text, from_name = payload
+                        self.root.clipboard_clear()
+                        self.root.clipboard_append(text)
+                        self.on_notify(f"Texte de {from_name}",
+                                       "Copié dans le presse-papiers")
         except queue.Empty:
             pass
         self.root.after(300, self._poll)
-
-    def _refresh_peers(self):
-        self.q.put(("peers", self.net.get_peers()))
-        self.root.after(1000, self._refresh_peers)
-
-    def _render_peers(self, peers):
-        sel = self.lb.curselection()
-        self.lb.delete(0, "end")
-        for name, ip, _tcp, _id in peers:
-            self.lb.insert("end", f"  {name}  —  {ip}")
-        if sel and sel[0] < len(peers):
-            self.lb.selection_set(sel[0])
-        if not peers:
-            self.hint.config(
-                text="Aucune machine détectée…\nLancez LanDrop sur un autre PC du réseau.")
-        else:
-            self.hint.config(text=self._dnd_hint)
-
-    def _render_progress(self, frac, text):
-        if frac is None:
-            self.pbar.config(value=0)
-            self.plabel.config(text="")
-            self.cancel_btn.pack_forget()
-        else:
-            self.pbar.config(value=frac * 100)
-            self.plabel.config(text=text)
-            self.cancel_btn.pack(side="right")
-
-    def _status(self, msg):
-        self.status.config(text=msg)
-
-    def _got_text(self, text, from_name):
-        self.root.clipboard_clear()
-        self.root.clipboard_append(text)
-        self._notify(f"Texte de {from_name}",
-                     "Copié dans le presse-papiers")
-        self._status(f"Texte reçu de {from_name} → presse-papiers")
-
-    def _notify(self, title, msg):
-        if self.icon:
-            try:
-                self.icon.notify(msg, title)
-            except Exception:
-                pass
-        self._status(f"{title} — {msg}")
-
-    # -- boucle -------------------------------------------------------------
 
     def run(self):
         self.root.mainloop()
 
 
 def main():
-    App().run()
+    Badge().run()
 
 
 if __name__ == "__main__":

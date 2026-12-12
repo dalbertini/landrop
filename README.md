@@ -1,20 +1,27 @@
 # LanDrop
 
-Transfert de fichiers et de texte sur le réseau local, esprit **Dukto R6**, en moderne, simple et léger. Un seul fichier Python, aucune donnée ne quitte votre réseau.
+Transfert de fichiers et de texte sur le réseau local, esprit **Dukto R6**, en badge discret sans bordure. Un seul fichier Python, aucune donnée ne quitte votre réseau.
 
-![version](https://img.shields.io/badge/version-v1.5-3478f6)
+![version](https://img.shields.io/badge/version-v1.6-e74c3c)
 
-## Fonctionnalités
+## Le badge
 
-- **Découverte automatique** des machines exécutant LanDrop (broadcast UDP dirigé vers le réseau local uniquement)
-- **Glisser-déposer** de fichiers *et* de dossiers entiers (tkinterdnd2, windnd en secours)
-- Envoi de **texte** et du **presse-papiers** (le texte reçu est copié automatiquement)
-- **Barre de progression** avec vitesse (Mo/s), volume et temps restant — **annulation** en un clic
-- **Thème sombre** avec **couleur d'accent configurable** (7 prédéfinies + couleur libre)
-- **Fenêtre épinglable** au premier plan (bouton 📌) pour glisser-déposer sans chercher la fenêtre
-- **Icône dans la barre système** : fermez la fenêtre, LanDrop continue de tourner
-- Transfert **TCP direct**, streaming 1 Mo, vitesses limitées uniquement par votre réseau
-- Zéro compte, zéro configuration, zéro cloud
+Un petit plateau sombre à coins arrondis, semi-transparent, toujours au premier plan (optionnel), déplaçable à la souris, position mémorisée.
+
+- **Diode** en haut à gauche : **rouge** = fenêtre au premier plan, **éteinte** sinon. Cliquez dessus pour basculer.
+- **Chaque machine détectée = une tuile** : pastille colorée avec initiales, nom, adresse IP.
+- **Glissez vos fichiers directement sur la tuile de la machine** destinataire. Dossiers entiers acceptés.
+- **Clic droit sur une machine** : envoyer du texte, envoyer le presse-papiers.
+- **Clic droit sur le plateau** : premier plan, transparence (+/−), dossier reçu, quitter.
+- Texte reçu : copié automatiquement dans le presse-papiers.
+- Fichiers reçus : `Downloads\LanDrop`. Notifications par la barre système.
+- Aucune barre de progression, aucun bouton : le badge reste minimal.
+
+## Découverte et transfert
+
+- Découverte automatique par broadcast UDP **dirigé** (ex. `192.168.1.255`), 1 annonce / 3 s, uniquement sur le réseau principal — pas d'inondation des cartes virtuelles.
+- Transfert TCP direct en streaming 1 Mo. Ports : UDP 5470, TCP 5471 à 5490.
+- Zéro compte, zéro configuration, zéro cloud.
 
 ## Installation (Windows)
 
@@ -23,38 +30,15 @@ py -m pip install -r requirements.txt
 pythonw app.py
 ```
 
-Ou double-cliquez sur `install.bat`.
-
-## Utilisation
-
-1. Lancez LanDrop sur **deux** PC du même réseau (pas besoin de serveur).
-2. Les machines apparaissent dans la liste. Sélectionnez le destinataire.
-3. Glissez vos fichiers sur la fenêtre, ou tapez un texte et envoyez-le.
-
-Les fichiers reçus atterrissent dans `Downloads\LanDrop`. Les préférences (couleur d'accent, épinglage) sont mémorisées dans `%APPDATA%\LanDrop\config.json`.
+Ou double-cliquez sur `install.bat`. Autorisez Python dans le pare-feu au premier lancement.
 
 ## Mise à jour (dépôt cloné avec git)
 
-Double-cliquez sur `maj.bat`, ou :
+Double-cliquez sur `maj.bat`, ou `git pull` puis `py -m pip install -r requirements.txt`.
 
-```
-git pull
-py -m pip install -r requirements.txt
-```
+## Préférences
 
-## Créer un .exe autonome (optionnel)
-
-```
-py -m pip install pyinstaller
-py -m PyInstaller --onefile --noconsole --name LanDrop app.py
-```
-
-## Dépannage
-
-- **Aucune machine détectée** : vérifiez que les deux PC sont sur le même réseau (pas d'« invité » WiFi) et que le pare-feu autorise Python sur les ports 5470 à 5490 (TCP/UDP).
-- L'annonce réseau est un broadcast **dirigé** (ex. `192.168.1.255`) envoyé uniquement sur le réseau principal, toutes les 3 secondes : les cartes virtuelles (VirtualBox, WSL, VPN) ne sont pas inondées.
-- **Glisser-déposer inactif** : le message de la barre d'état indique la cause exacte ; le bouton « Choisir des fichiers… » reste disponible en secours.
-- Les transferts utilisent les ports TCP 5471 à 5490 et le port UDP 5470.
+Mémorisées dans `%APPDATA%\LanDrop\config.json` : position du badge, transparence, état de la diode.
 
 ## Licence
 
