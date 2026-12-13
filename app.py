@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.3"
+VER = "1.7.4"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -515,14 +515,16 @@ class Badge:
         self.rows = []              # [(peer, y0, y1)]
         self._drag = None
 
-        # icônes dossier ( normale / survol ), mémorisées pour éviter le GC
+        # icônes dossier (normale / survol). ATTENTION : une image PIL se
+        # convertit pour Tk via ImageTk.PhotoImage, PAS tk.PhotoImage.
+        # Les objets sont mémorisés sur self pour éviter le garbage collector.
         self._folder_img = None
         self._folder_img_h = None
         try:
-            import tkinter as tk_
-            self._folder_img = tk_.PhotoImage(
+            from PIL import ImageTk
+            self._folder_img = ImageTk.PhotoImage(
                 make_folder_image(ICON_FRONT, ICON_BACK))
-            self._folder_img_h = tk_.PhotoImage(
+            self._folder_img_h = ImageTk.PhotoImage(
                 make_folder_image(ICON_FRONT_H, ICON_BACK_H))
         except Exception as e:
             log(f"icône dossier PNG indisponible : {e!r}")
