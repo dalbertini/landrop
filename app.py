@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-LanDrop — transfert de fichiers et de texte sur le réseau local.
+LanDrop — transfert de fichiers sur le réseau local.
 
 Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * découverte automatique des machines (broadcast UDP dirigé)
   * transfert direct TCP, rapide (stream 1 Mo)
   * glisser-déposer directement sur la tuile d'une machine
-  * envoi de texte / presse-papiers (clic droit sur une machine)
   * diode rouge = premier plan, éteinte sinon (cliquable)
   * transparence à la molette de souris (clic sur le badge puis molette)
-  * texte reçu : mini-popup à côté du badge + copie presse-papiers
   * icône dans la barre système (« Afficher LanDrop » pour faire popper
     le badge quand il est derrière des fenêtres)
   * journal dans %APPDATA%\\LanDrop\\landrop.log
+
+Le presse-papiers partagé, c'est le travail de Deskflow : LanDrop
+ne fait que des fichiers, et le fait bien.
 
 Aucune donnée ne sort du réseau local. Aucun compte. Aucun serveur.
 """
@@ -24,14 +25,13 @@ import platform
 import queue
 import socket
 import struct
-import textwrap
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.6.4"
+VER = "1.7.0"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -175,9 +175,8 @@ def initials(name: str) -> str:
 class Net:
     """Découverte UDP + serveur TCP + envois, avec annulation."""
 
-    def __init__(self, on_peers, on_text, on_notify):
+    def __init__(self, on_peers, on_notify):
         self.on_peers = on_peers        # [(name, ip, tcp, id)]
-        self.on_text = on_text          # (text, from_name)
         self.on_notify = on_notify      # (title, message)
         self.running = False
         self.peers = {}                 # id -> {name, ip, tcp, ts}
@@ -324,8 +323,9 @@ class Net:
                 return
             header = json.loads(line.decode("utf-8"))
             if header.get("type") == "text":
-                log(f"texte REÇU de {header.get('from', '?')} ({len(header.get('text', ''))} car.)")
-                self.on_text(header.get("text", ""), header.get("from", "Inconnu"))
+                # ignoré : LanDrop ne gère plus que des fichiers (Deskflow
+                # s'occupe du presse-papiers). Compatibilité protocole.
+                log("texte reçu d'une ancienne version — ignoré")
                 return
             if header.get("type") != "files":
                 return
@@ -437,22 +437,6 @@ class Net:
             else:
                 self.on_notify("LanDrop", f"Échec de l'envoi : {e}")
 
-    def send_text(self, peer, text):
-        name, ip, port, _ = peer
-        try:
-            log(f"envoi texte vers {name} {ip}:{port} ({len(text)} car.)")
-            with socket.create_connection((ip, port), timeout=5) as sock:
-                header = {
-                    "app": APP, "ver": VER, "type": "text",
-                    "from": MY_NAME, "text": text,
-                }
-                sock.sendall(json.dumps(header).encode("utf-8") + b"\n")
-            log(f"envoi texte OK vers {name}")
-            self.on_notify("Texte envoyé", f"Vers {name}")
-        except Exception as e:
-            log(f"échec envoi texte vers {name} : {e!r}")
-            self.on_notify("LanDrop", f"Échec de l'envoi du texte : {e}")
-
 
 # ---------------------------------------------------------------- interface
 
@@ -499,12 +483,10 @@ class Badge:
         self.q = queue.Queue()
         self.net = Net(
             on_peers=lambda lst: self.q.put(lst),
-            on_text=lambda t, f: self.q.put(("text", (t, f))),
             on_notify=lambda ti, m: self.q.put(("notify", (ti, m))),
         )
         self.rows = []              # [(peer, y0, y1)]
         self._drag = None
-        self._toasts = []           # popups de texte reçu
 
         self.canvas = tk.Canvas(self.root, bg=BG_T, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -594,74 +576,9 @@ class Badge:
             # zone cliquable
             tag = f"row{len(self.rows)}"
             c.create_rectangle(0, y, W, y1, fill="", outline="", tags=tag)
-            c.tag_bind(tag, "<Button-1>", lambda e, p=peer: self._select(p))
-            c.tag_bind(tag, "<Button-3>", lambda e, p=peer: self._row_menu(e, p))
-            c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
-            c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+            c.tag_bind(tag, "<Button-3>", self._plate_menu)
             self.rows.append((peer, y, y1))
             y = y1
-
-    # -- popup de texte reçu -------------------------------------------------
-
-    def _toast(self, text, from_name):
-        """Mini-popup à côté du badge : le texte reçu, auto-fermé à 10 s."""
-        try:
-            tk = self.tk
-            lines = textwrap.wrap(text, 36)[:8] or ["(vide)"]
-            if len(textwrap.wrap(text, 36)) > 8:
-                lines[-1] = lines[-1] + "…"
-            tw, th = 300, 46 + len(lines) * 17
-
-            toast = tk.Toplevel(self.root)
-            toast.overrideredirect(True)
-            # fond opaque (pas de transparentcolor : robustesse maximale)
-            toast.configure(bg=PANEL)
-            toast.attributes("-topmost", True)
-
-            cv = tk.Canvas(toast, bg=PANEL, highlightthickness=0, bd=0,
-                          width=tw, height=th)
-            cv.pack(fill="both", expand=True)
-            cv.create_oval(14, 14, 26, 26, fill=LED_ON, outline="")
-            cv.create_text(34, 20, anchor="w",
-                           text=f"Texte de {from_name}",
-                           font=("Segoe UI Semibold", 9), fill=FG)
-            cv.create_text(16, 34, anchor="w",
-                           text="Copié dans le presse-papiers",
-                           font=("Segoe UI", 7), fill=MUTED)
-            yy = 52
-            for ln in lines:
-                cv.create_text(16, yy, anchor="w", text=ln,
-                               font=("Segoe UI", 9), fill=FG)
-                yy += 17
-
-            # position : à droite du badge (ou à gauche si ça sort de l'écran)
-            self.root.update_idletasks()
-            bx, by = self.root.winfo_rootx(), self.root.winfo_rooty()
-            sw = toast.winfo_screenwidth()
-            x = bx + W + 10
-            if x + tw > sw - 10:
-                x = max(10, bx - tw - 10)
-            y = by + HEADER
-
-            toast.update_idletasks()
-            toast.geometry(f"{tw}x{th}+{x}+{y}")
-            toast.deiconify()
-            toast.lift()
-            log(f"toast affiché ({tw}x{th} à +{x}+{y}) : {text[:40]!r}")
-
-            def close(*a):
-                try:
-                    toast.destroy()
-                except Exception:
-                    pass
-                if toast in self._toasts:
-                    self._toasts.remove(toast)
-
-            cv.bind("<Button-1>", close)
-            toast.after(10000, close)
-            self._toasts.append(toast)
-        except Exception as e:
-            log(f"erreur toast : {e!r}")
 
     # -- interactions ------------------------------------------------------
 
@@ -712,9 +629,6 @@ class Badge:
             except Exception:
                 pass
 
-    def _select(self, peer):
-        self.on_notify("LanDrop", f"Destinataire : {peer[0]}")
-
     def _peer_at(self, y):
         for peer, y0, y1 in self.rows:
             if y0 <= y < y1:
@@ -731,29 +645,9 @@ class Badge:
         return None
 
     def _on_rightclick(self, e):
-        p = self._peer_at(e.y)
-        if p:
-            self._row_menu(e, p)
-        else:
-            self._plate_menu(e)
+        self._plate_menu(e)
 
-    def _row_menu(self, e, peer):
-        m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
-                         activebackground=LED_ON, activeforeground="#fff",
-                         font=("Segoe UI", 9))
-        m.add_command(label=f"Envoyer du texte à {peer[0]}…",
-                      command=lambda: self._ask_text(peer))
-        m.add_command(label=f"Envoyer le presse-papiers à {peer[0]}",
-                      command=lambda: self._send_clip(peer))
-        m.add_separator()
-        m.add_command(label="Dossier reçu", command=self._open_dir)
-        m.add_command(label="Quitter", command=self._quit)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
-
-    def _plate_menu(self, e):
+    def _plate_menu(self, e, *a):
         m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
                          activebackground=LED_ON, activeforeground="#fff",
                          font=("Segoe UI", 9))
@@ -763,28 +657,13 @@ class Badge:
             m.add_command(label="Diode : mettre au premier plan", command=self._toggle_pin)
         m.add_separator()
         m.add_command(label="Dossier reçu", command=self._open_dir)
+        m.add_command(label="Ouvrir le journal", command=self._open_log)
+        m.add_separator()
         m.add_command(label="Quitter", command=self._quit)
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
-
-    def _ask_text(self, peer):
-        from tkinter import simpledialog
-        text = simpledialog.askstring(
-            "LanDrop", f"Texte à envoyer à {peer[0]} :", parent=self.root)
-        if text:
-            threading.Thread(target=self.net.send_text, args=(peer, text),
-                            daemon=True).start()
-
-    def _send_clip(self, peer):
-        try:
-            text = self.root.clipboard_get()
-        except Exception:
-            self.on_notify("LanDrop", "Presse-papiers vide.")
-            return
-        threading.Thread(target=self.net.send_text, args=(peer, text),
-                        daemon=True).start()
 
     def _alpha(self, d):
         self.alpha = min(1.0, max(0.4, self.alpha + d))
@@ -846,8 +725,8 @@ class Badge:
             menu = pystray.Menu(
                 # action par défaut (gras) : fait popper le badge
                 pystray.MenuItem("Afficher LanDrop", self._tray_show, default=True),
-                pystray.MenuItem("Envoyer le presse-papiers…", self._tray_clip),
                 pystray.MenuItem("Dossier reçu", self._open_dir),
+                pystray.MenuItem("Ouvrir le journal", self._open_log),
                 pystray.MenuItem(f"À propos (v{VER})", self._about),
                 pystray.MenuItem("Quitter", self._tray_quit),
             )
@@ -861,31 +740,6 @@ class Badge:
     def _tray_show(self, *a):
         self.root.after(0, self._pop)
 
-    def _tray_clip(self, *a):
-        peers = self.net.get_peers()
-        if not peers:
-            self.on_notify("LanDrop", "Aucune machine détectée.")
-            return
-        if len(peers) == 1:
-            self._send_clip(peers[0])
-        else:
-            self.root.after(0, lambda: self._choose_peer_then(
-                lambda p: self._send_clip(p)))
-
-    def _choose_peer_then(self, cb):
-        peers = self.net.get_peers()
-        m = self.tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, bd=0,
-                         activebackground=LED_ON, activeforeground="#fff",
-                         font=("Segoe UI", 9))
-        for p in peers:
-            m.add_command(label=f"{p[0]} ({p[1]})",
-                          command=lambda p=p: cb(p))
-        m.add_command(label="Annuler", command=m.destroy)
-        try:
-            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
-        finally:
-            m.grab_release()
-
     def _about(self, *a):
         self.on_notify(f"{APP} v{VER}",
                        "Badge de transfert LAN, esprit Dukto. MIT.")
@@ -895,16 +749,16 @@ class Badge:
         d = recv_dir()
         self.root.after(0, lambda: subprocess.Popen(["explorer", str(d)]))
 
+    def _open_log(self, *a):
+        import subprocess
+        self.root.after(0, lambda: subprocess.Popen(
+            ["notepad", str(log_path())]))
+
     def _tray_quit(self, *a):
         self.root.after(0, self._quit)
 
     def _quit(self):
         self.net.stop()
-        for t in list(self._toasts):
-            try:
-                t.destroy()
-            except Exception:
-                pass
         if self.icon:
             self.icon.stop()
         self.root.destroy()
@@ -931,11 +785,6 @@ class Badge:
                                 self.icon.notify(msg, title)
                             except Exception:
                                 pass
-                    elif kind == "text":
-                        text, from_name = payload
-                        self.root.clipboard_clear()
-                        self.root.clipboard_append(text)
-                        self._toast(text, from_name)
         except queue.Empty:
             pass
         self.root.after(300, self._poll)

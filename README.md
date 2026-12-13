@@ -2,9 +2,11 @@
 
 ![Badge LanDrop](badge.png)
 
-Transfert de fichiers et de texte sur le réseau local, esprit **Dukto R6**, en badge discret sans bordure. Un seul fichier Python, aucune donnée ne quitte votre réseau.
+Transfert de fichiers sur le réseau local, esprit **Dukto R6**, en badge discret sans bordure. Un seul fichier Python, aucune donnée ne quitte votre réseau.
 
-![version](https://img.shields.io/badge/version-v1.6.2-e74c3c)
+![version](https://img.shields.io/badge/version-v1.7.0-e74c3c)
+
+> LanDrop ne fait que des fichiers, et le fait bien. Pour le presse-papiers partagé entre PC, utilisez [Deskflow](https://github.com/deskflow/deskflow).
 
 ## Le badge
 
@@ -13,12 +15,11 @@ Un petit plateau sombre à coins arrondis, semi-transparent, déplaçable à la 
 - **Diode** en haut à gauche : **rouge** = fenêtre au premier plan, **éteinte** sinon. Cliquez dessus pour basculer.
 - **Chaque machine détectée = une tuile** : pastille colorée avec initiales, nom, adresse IP.
 - **Glissez vos fichiers directement sur la tuile** de la machine destinataire. Dossiers entiers acceptés.
-- **Clic droit sur une machine** : envoyer du texte, envoyer le presse-papiers.
 - **Transparence à la molette** de souris : cliquez sur le badge puis tournez la molette.
-- **Clic droit sur le plateau** : premier plan, dossier reçu, quitter.
+- **Clic droit** : premier plan, dossier reçu, journal, quitter.
 - **Icône barre système** : « Afficher LanDrop » fait popper le badge au-dessus de tout, même diode éteinte.
-- Texte reçu : copié automatiquement dans le presse-papiers.
 - Fichiers reçus : `Downloads\LanDrop`. Notifications par la barre système.
+- Journal de diagnostic : `%APPDATA%\LanDrop\landrop.log`.
 
 ## Découverte et transfert
 
