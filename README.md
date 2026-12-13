@@ -4,7 +4,7 @@
 
 Transfert de fichiers sur le réseau local, esprit **Dukto R6**, en badge discret sans bordure. Un seul fichier Python, aucune donnée ne quitte votre réseau.
 
-![version](https://img.shields.io/badge/version-v1.7.0-e74c3c)
+![version](https://img.shields.io/badge/version-v1.7.6-e74c3c)
 
 > LanDrop ne fait que des fichiers, et le fait bien. Pour le presse-papiers partagé entre PC, utilisez [Deskflow](https://github.com/deskflow/deskflow).
 
@@ -14,6 +14,7 @@ Un petit plateau sombre à coins arrondis, semi-transparent, déplaçable à la 
 
 - **Diode** en haut à gauche : **rouge** = fenêtre au premier plan, **éteinte** sinon. Cliquez dessus pour basculer.
 - **Chaque machine détectée = une tuile** : pastille colorée avec initiales, nom, adresse IP.
+- **Icône répertoire** à droite de chaque tuile : ouvre le dossier des fichiers reçus.
 - **Glissez vos fichiers directement sur la tuile** de la machine destinataire. Dossiers entiers acceptés.
 - **Transparence à la molette** de souris : cliquez sur le badge puis tournez la molette.
 - **Clic droit** : premier plan, dossier reçu, journal, quitter.
