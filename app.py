@@ -9,6 +9,7 @@ Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * glisser-déposer directement sur la tuile d'une machine
   * diode rouge = premier plan, éteinte sinon (cliquable)
   * transparence à la molette de souris (clic sur le badge puis molette)
+  * icône répertoire sur chaque tuile : ouvre le dossier des fichiers reçus
   * icône dans la barre système (« Afficher LanDrop » pour faire popper
     le badge quand il est derrière des fenêtres)
   * journal dans %APPDATA%\\LanDrop\\landrop.log
@@ -31,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.0"
+VER = "1.7.1"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -527,6 +528,26 @@ class Badge:
         for cx, cy in ((r, r), (w - r, r), (r, h - r), (w - r, h - r)):
             c.create_oval(cx - r, cy - r, cx + r, cy + r, **kw)
 
+    def _folder_icon(self, c, cx, cy):
+        """Petit dossier vectoriel cliquable, centré en (cx, cy)."""
+        items = [
+            # languette (partie gauche, débordant vers le haut)
+            c.create_rectangle(cx - 10, cy - 7, cx - 1, cy - 2,
+                               fill=MUTED, outline=""),
+            # corps
+            c.create_rectangle(cx - 10, cy - 4, cx + 11, cy + 8,
+                               fill=MUTED, outline=""),
+        ]
+        for it in items:
+            c.tag_bind(it, "<Button-1>", lambda e: self._open_dir())
+            c.tag_bind(it, "<Enter>",
+                       lambda e: (c.itemconfig(it, fill=FG),
+                                  c.config(cursor="hand2")))
+            c.tag_bind(it, "<Leave>",
+                       lambda e: (c.itemconfig(it, fill=MUTED),
+                                  c.config(cursor="")))
+        return items
+
     def _layout(self):
         peers = self.net.get_peers()
         c = self.canvas
@@ -573,10 +594,12 @@ class Badge:
                           font=("Segoe UI Semibold", 10), fill=FG)
             c.create_text(tx, y + ROW // 2 + 9, anchor="w", text=ip,
                           font=("Segoe UI", 8), fill=MUTED)
-            # zone cliquable
+            # zone du clic droit (dessinée avant l'icône pour rester dessous)
             tag = f"row{len(self.rows)}"
             c.create_rectangle(0, y, W, y1, fill="", outline="", tags=tag)
             c.tag_bind(tag, "<Button-3>", self._plate_menu)
+            # icône répertoire à droite : ouvre le dossier des fichiers reçus
+            self._folder_icon(c, W - 26, y + ROW // 2)
             self.rows.append((peer, y, y1))
             y = y1
 
