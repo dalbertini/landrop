@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.2"
+VER = "1.7.3"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -456,6 +456,28 @@ def make_icon_image(accent="#3478f6"):
     return img
 
 
+def make_folder_image(front, back, size=(30, 24)):
+    """
+    Icône « folder open » (inspirée de Material Symbols, Google Fonts) :
+    dos de dossier avec languette + volet avant ouvert en biais.
+    Rendue en 128 px puis réduite : anti-aliasing propre.
+    """
+    from PIL import Image, ImageDraw
+    S = 128
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fr, fg_, fb = tuple(int(front[i:i + 2], 16) for i in (1, 3, 5))
+    br, bg_, bb = tuple(int(back[i:i + 2], 16) for i in (1, 3, 5))
+    # dos du dossier + languette (ton sombre)
+    d.rounded_rectangle([10, 36, 118, 112], 14, fill=(br, bg_, bb, 255))
+    d.rounded_rectangle([10, 22, 62, 48], 10, fill=(br, bg_, bb, 255))
+    # volet avant ouvert : bord supérieur incliné vers la droite (ton clair)
+    d.polygon([(10, 62), (72, 62), (90, 44), (118, 44),
+               (118, 106), (10, 106)],
+              fill=(fr, fg_, fb, 255))
+    return img.resize(size, Image.LANCZOS)
+
+
 class Badge:
     """Badge sans bordure : plateau arrondi, diode, tuiles machines."""
 
@@ -493,6 +515,18 @@ class Badge:
         self.rows = []              # [(peer, y0, y1)]
         self._drag = None
 
+        # icônes dossier ( normale / survol ), mémorisées pour éviter le GC
+        self._folder_img = None
+        self._folder_img_h = None
+        try:
+            import tkinter as tk_
+            self._folder_img = tk_.PhotoImage(
+                make_folder_image(ICON_FRONT, ICON_BACK))
+            self._folder_img_h = tk_.PhotoImage(
+                make_folder_image(ICON_FRONT_H, ICON_BACK_H))
+        except Exception as e:
+            log(f"icône dossier PNG indisponible : {e!r}")
+
         self.canvas = tk.Canvas(self.root, bg=BG_T, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self._bind_canvas()
@@ -525,36 +559,38 @@ class Badge:
 
     # -- dessin ------------------------------------------------------------
 
-    def _rrect(self, c, x1, y1, x2, y2, r=3, **kw):
-        """Rectangle à coins arrondis sur un Canvas (2 bandes + 4 coins)."""
-        kw = dict(outline="", **kw)
-        c.create_rectangle(x1 + r, y1, x2 - r, y2, **kw)
-        c.create_rectangle(x1, y1 + r, x2, y2 - r, **kw)
-        for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r),
-                       (x1 + r, y2 - r), (x2 - r, y2 - r)):
+    def _rounded_plate(self, c, w, h):
+        """Plateau à coins arrondis (2 bandes + 4 coins)."""
+        kw = dict(fill=PANEL, outline="")
+        r = RADIUS
+        c.create_rectangle(r, 0, w - r, h, **kw)
+        c.create_rectangle(0, r, w, h - r, **kw)
+        for cx, cy in ((r, r), (w - r, r), (r, h - r), (w - r, h - r)):
             c.create_oval(cx - r, cy - r, cx + r, cy + r, **kw)
 
-    def _rounded_plate(self, c, w, h):
-        self._rrect(c, 0, 0, w, h, RADIUS, fill=PANEL)
-
     def _folder_icon(self, c, cx, cy):
-        """Dossier vectoriel deux tons, centré en (cx, cy), cliquable."""
-        items = []
-        # panneau arrière (languette + dos), ton sombre
-        items += self._rrect(c, cx - 12, cy - 9, cx + 12, cy + 9, 3,
-                            fill=ICON_BACK)
-        # panneau avant, plus clair, légèrement décalé : effet profondeur
-        items += self._rrect(c, cx - 12, cy - 4, cx + 12, cy + 9, 3,
-                            fill=ICON_FRONT)
+        """Icône dossier « folder open » cliquable, centrée en (cx, cy)."""
+        if self._folder_img:
+            it = c.create_image(cx, cy, image=self._folder_img)
+            c.tag_bind(it, "<Button-1>", lambda e: self._open_dir())
+            c.tag_bind(it, "<Enter>", lambda e: (
+                c.itemconfig(it, image=self._folder_img_h),
+                c.config(cursor="hand2")))
+            c.tag_bind(it, "<Leave>", lambda e: (
+                c.itemconfig(it, image=self._folder_img),
+                c.config(cursor="")))
+            return
+        # secours vectoriel si PIL manque
+        items = [
+            c.create_rectangle(cx - 12, cy - 7, cx - 2, cy - 2,
+                               fill=ICON_BACK, outline=""),
+            c.create_rectangle(cx - 12, cy - 4, cx + 12, cy + 9,
+                               fill=ICON_FRONT, outline=""),
+        ]
         for it in items:
             c.tag_bind(it, "<Button-1>", lambda e: self._open_dir())
-            c.tag_bind(it, "<Enter>",
-                       lambda e: (c.itemconfig(it, fill=ICON_FRONT_H),
-                                  c.config(cursor="hand2")))
-            c.tag_bind(it, "<Leave>",
-                       lambda e: (c.itemconfig(it, fill=ICON_FRONT),
-                                  c.config(cursor="")))
-        return items
+            c.tag_bind(it, "<Enter>", lambda e: c.config(cursor="hand2"))
+            c.tag_bind(it, "<Leave>", lambda e: c.config(cursor=""))
 
     def _layout(self):
         peers = self.net.get_peers()
