@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.4"
+VER = "1.7.5"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -456,7 +456,7 @@ def make_icon_image(accent="#3478f6"):
     return img
 
 
-def make_folder_image(front, back, size=(30, 24)):
+def make_folder_image(front, back, size=(26, 24)):
     """
     Icône « folder open » (inspirée de Material Symbols, Google Fonts) :
     dos de dossier avec languette + volet avant ouvert en biais.
@@ -468,12 +468,12 @@ def make_folder_image(front, back, size=(30, 24)):
     d = ImageDraw.Draw(img)
     fr, fg_, fb = tuple(int(front[i:i + 2], 16) for i in (1, 3, 5))
     br, bg_, bb = tuple(int(back[i:i + 2], 16) for i in (1, 3, 5))
-    # dos du dossier + languette (ton sombre)
-    d.rounded_rectangle([10, 36, 118, 112], 14, fill=(br, bg_, bb, 255))
-    d.rounded_rectangle([10, 22, 62, 48], 10, fill=(br, bg_, bb, 255))
+    # dos du dossier + languette (ton sombre) — resserré en largeur : aspect carré
+    d.rounded_rectangle([22, 36, 106, 112], 14, fill=(br, bg_, bb, 255))
+    d.rounded_rectangle([22, 22, 60, 48], 10, fill=(br, bg_, bb, 255))
     # volet avant ouvert : bord supérieur incliné vers la droite (ton clair)
-    d.polygon([(10, 62), (72, 62), (90, 44), (118, 44),
-               (118, 106), (10, 106)],
+    d.polygon([(22, 62), (66, 62), (82, 44), (106, 44),
+               (106, 106), (22, 106)],
               fill=(fr, fg_, fb, 255))
     return img.resize(size, Image.LANCZOS)
 
@@ -584,9 +584,9 @@ class Badge:
             return
         # secours vectoriel si PIL manque
         items = [
-            c.create_rectangle(cx - 12, cy - 7, cx - 2, cy - 2,
+            c.create_rectangle(cx - 10, cy - 8, cx - 1, cy - 2,
                                fill=ICON_BACK, outline=""),
-            c.create_rectangle(cx - 12, cy - 4, cx + 12, cy + 9,
+            c.create_rectangle(cx - 10, cy - 5, cx + 10, cy + 8,
                                fill=ICON_FRONT, outline=""),
         ]
         for it in items:
