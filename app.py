@@ -13,6 +13,7 @@ Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * texte reçu : mini-popup à côté du badge + copie presse-papiers
   * icône dans la barre système (« Afficher LanDrop » pour faire popper
     le badge quand il est derrière des fenêtres)
+  * journal dans %APPDATA%\\LanDrop\\landrop.log
 
 Aucune donnée ne sort du réseau local. Aucun compte. Aucun serveur.
 """
@@ -26,10 +27,11 @@ import struct
 import textwrap
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.6.3"
+VER = "1.6.4"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -53,6 +55,24 @@ HEADER = 32               # hauteur de l'en-tête (diode + titre)
 ROW = 46                  # hauteur d'une tuile machine
 PAD = 10                  # marge interne
 RADIUS = 10               # rayon des coins du plateau
+
+# ------------------------------------------------------------------ journal
+
+def log_path() -> Path:
+    base = os.environ.get("APPDATA")
+    base = Path(base) if base else Path.home()
+    d = base / "LanDrop"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "landrop.log"
+
+
+def log(msg: str):
+    try:
+        with open(log_path(), "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().strftime('%d/%m %H:%M:%S')}] {msg}\n")
+    except OSError:
+        pass
+
 
 # Dossier où atterrissent les fichiers reçus
 def recv_dir() -> Path:
@@ -171,6 +191,7 @@ class Net:
         self.tcp_port = self._bind_tcp()
         if self.tcp_port is None:
             raise OSError("Impossible d'ouvrir un port TCP (5471-5490)")
+        log(f"démarrage : TCP {self.tcp_port}, broadcast vers {lan_broadcast_addr()}")
         threading.Thread(target=self._discover, daemon=True).start()
         threading.Thread(target=self._serve, daemon=True).start()
 
@@ -303,11 +324,13 @@ class Net:
                 return
             header = json.loads(line.decode("utf-8"))
             if header.get("type") == "text":
+                log(f"texte REÇU de {header.get('from', '?')} ({len(header.get('text', ''))} car.)")
                 self.on_text(header.get("text", ""), header.get("from", "Inconnu"))
                 return
             if header.get("type") != "files":
                 return
             files = header.get("files", [])
+            log(f"fichiers REÇUS de {header.get('from', '?')} : {len(files)} élément(s)")
             for i, fi in enumerate(files):
                 raw = f.read(8)
                 if len(raw) != 8:
@@ -346,6 +369,7 @@ class Net:
                 )
             self.on_notify("Réception", "Terminée.")
         except Exception as e:
+            log(f"erreur réception : {e!r}")
             self.on_notify("LanDrop", f"Erreur de réception : {e}")
         finally:
             with self.lock:
@@ -378,6 +402,7 @@ class Net:
             if not items:
                 return
             total = sum(s for _, _, s in items)
+            log(f"envoi fichiers vers {name} {ip}:{port} — {len(items)} élément(s), {human(total)}")
             sock = socket.create_connection((ip, port), timeout=5)
             with self.lock:
                 self._active = sock
@@ -399,12 +424,14 @@ class Net:
             with self.lock:
                 self._active = None
             if not self._cancelled:
+                log(f"envoi fichiers OK vers {name}")
                 self.on_notify("Envoi terminé", f"{human(total)} envoyés à {name}")
             else:
                 self.on_notify("LanDrop", "Envoi annulé.")
         except Exception as e:
             with self.lock:
                 self._active = None
+            log(f"échec envoi fichiers vers {name} : {e!r}")
             if self._cancelled:
                 self.on_notify("LanDrop", "Envoi annulé.")
             else:
@@ -413,14 +440,17 @@ class Net:
     def send_text(self, peer, text):
         name, ip, port, _ = peer
         try:
+            log(f"envoi texte vers {name} {ip}:{port} ({len(text)} car.)")
             with socket.create_connection((ip, port), timeout=5) as sock:
                 header = {
                     "app": APP, "ver": VER, "type": "text",
                     "from": MY_NAME, "text": text,
                 }
                 sock.sendall(json.dumps(header).encode("utf-8") + b"\n")
+            log(f"envoi texte OK vers {name}")
             self.on_notify("Texte envoyé", f"Vers {name}")
         except Exception as e:
+            log(f"échec envoi texte vers {name} : {e!r}")
             self.on_notify("LanDrop", f"Échec de l'envoi du texte : {e}")
 
 
@@ -484,6 +514,7 @@ class Badge:
         try:
             self.net.start()
         except OSError as e:
+            log(f"erreur réseau au démarrage : {e!r}")
             self.on_notify("LanDrop", f"Erreur réseau : {e}")
 
         self._apply_pos()
@@ -501,7 +532,8 @@ class Badge:
             else:
                 import windnd
                 windnd.hook_drop(self.root, lambda fs: self._on_drop(fs))
-        except Exception:
+        except Exception as e:
+            log(f"glisser-déposer indisponible : {e!r}")
             self.on_notify("LanDrop", "Glisser-déposer indisponible.")
 
     # -- dessin ------------------------------------------------------------
@@ -573,59 +605,63 @@ class Badge:
 
     def _toast(self, text, from_name):
         """Mini-popup à côté du badge : le texte reçu, auto-fermé à 10 s."""
-        tk = self.tk
-        toast = tk.Toplevel(self.root)
-        toast.overrideredirect(True)
-        toast.configure(bg=BG_T)
         try:
-            toast.attributes("-transparentcolor", BG_T)
-        except Exception:
-            pass
-        toast.attributes("-topmost", True)
+            tk = self.tk
+            lines = textwrap.wrap(text, 36)[:8] or ["(vide)"]
+            if len(textwrap.wrap(text, 36)) > 8:
+                lines[-1] = lines[-1] + "…"
+            tw, th = 300, 46 + len(lines) * 17
 
-        lines = textwrap.wrap(text, 36)[:8] or ["(vide)"]
-        if len(textwrap.wrap(text, 36)) > 8:
-            lines[-1] = lines[-1] + "…"
-        tw = 300
-        th = 46 + len(lines) * 17
+            toast = tk.Toplevel(self.root)
+            toast.overrideredirect(True)
+            # fond opaque (pas de transparentcolor : robustesse maximale)
+            toast.configure(bg=PANEL)
+            toast.attributes("-topmost", True)
 
-        cv = tk.Canvas(toast, bg=BG_T, highlightthickness=0, bd=0,
-                       width=tw, height=th)
-        cv.pack()
-        self._rounded_plate(cv, tw, th)
-        cv.create_oval(14, 14, 26, 26, fill=LED_ON, outline="")
-        cv.create_text(34, 20, anchor="w",
-                       text=f"Texte de {from_name}",
-                       font=("Segoe UI Semibold", 9), fill=FG)
-        cv.create_text(16, 34, anchor="w",
-                       text="Copié dans le presse-papiers",
-                       font=("Segoe UI", 7), fill=MUTED)
-        yy = 52
-        for ln in lines:
-            cv.create_text(16, yy, anchor="w", text=ln,
-                           font=("Segoe UI", 9), fill=FG)
-            yy += 17
+            cv = tk.Canvas(toast, bg=PANEL, highlightthickness=0, bd=0,
+                          width=tw, height=th)
+            cv.pack(fill="both", expand=True)
+            cv.create_oval(14, 14, 26, 26, fill=LED_ON, outline="")
+            cv.create_text(34, 20, anchor="w",
+                           text=f"Texte de {from_name}",
+                           font=("Segoe UI Semibold", 9), fill=FG)
+            cv.create_text(16, 34, anchor="w",
+                           text="Copié dans le presse-papiers",
+                           font=("Segoe UI", 7), fill=MUTED)
+            yy = 52
+            for ln in lines:
+                cv.create_text(16, yy, anchor="w", text=ln,
+                               font=("Segoe UI", 9), fill=FG)
+                yy += 17
 
-        # position : à droite du badge (ou à gauche si ça sort de l'écran)
-        bx, by = self.root.winfo_rootx(), self.root.winfo_rooty()
-        sw = toast.winfo_screenwidth()
-        x = bx + W + 10
-        if x + tw > sw - 10:
-            x = max(10, bx - tw - 10)
-        y = by + HEADER
-        toast.geometry(f"{tw}x{th}+{x}+{y}")
+            # position : à droite du badge (ou à gauche si ça sort de l'écran)
+            self.root.update_idletasks()
+            bx, by = self.root.winfo_rootx(), self.root.winfo_rooty()
+            sw = toast.winfo_screenwidth()
+            x = bx + W + 10
+            if x + tw > sw - 10:
+                x = max(10, bx - tw - 10)
+            y = by + HEADER
 
-        def close(*a):
-            try:
-                toast.destroy()
-            except Exception:
-                pass
-            if toast in self._toasts:
-                self._toasts.remove(toast)
+            toast.update_idletasks()
+            toast.geometry(f"{tw}x{th}+{x}+{y}")
+            toast.deiconify()
+            toast.lift()
+            log(f"toast affiché ({tw}x{th} à +{x}+{y}) : {text[:40]!r}")
 
-        cv.bind("<Button-1>", close)
-        toast.after(10000, close)
-        self._toasts.append(toast)
+            def close(*a):
+                try:
+                    toast.destroy()
+                except Exception:
+                    pass
+                if toast in self._toasts:
+                    self._toasts.remove(toast)
+
+            cv.bind("<Button-1>", close)
+            toast.after(10000, close)
+            self._toasts.append(toast)
+        except Exception as e:
+            log(f"erreur toast : {e!r}")
 
     # -- interactions ------------------------------------------------------
 
@@ -818,7 +854,8 @@ class Badge:
             self.icon = pystray.Icon(APP, make_icon_image(),
                                      f"{APP} v{VER}", menu)
             self.icon.run_detached()
-        except Exception:
+        except Exception as e:
+            log(f"pas d'icône barre système : {e!r}")
             self.icon = None
 
     def _tray_show(self, *a):
@@ -899,8 +936,6 @@ class Badge:
                         self.root.clipboard_clear()
                         self.root.clipboard_append(text)
                         self._toast(text, from_name)
-                        self.on_notify(f"Texte de {from_name}",
-                                       "Copié dans le presse-papiers")
         except queue.Empty:
             pass
         self.root.after(300, self._poll)
