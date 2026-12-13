@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.1"
+VER = "1.7.2"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -48,6 +48,10 @@ FG = "#e3e5e8"            # texte principal
 MUTED = "#9aa0a6"         # texte secondaire
 LED_ON = "#e74c3c"        # diode : rouge = premier plan
 LED_OFF = "#3a3d42"       # diode éteinte
+ICON_BACK = "#565b63"     # icône dossier : panneau arrière
+ICON_FRONT = "#b8bdc4"    # icône dossier : panneau avant
+ICON_BACK_H = "#8a9099"   # icône dossier : arrière au survol
+ICON_FRONT_H = "#ffffff"  # icône dossier : avant au survol
 LOGO_COLORS = ["#3478f6", "#2ecc71", "#e67e22", "#9b59b3",
                "#1abc9c", "#e84393", "#f1c40f", "#e74c3c"]
 
@@ -521,30 +525,34 @@ class Badge:
 
     # -- dessin ------------------------------------------------------------
 
-    def _rounded_plate(self, c, w, h, r=RADIUS, **kw):
-        kw = dict(fill=PANEL, outline="", **kw)
-        c.create_rectangle(r, 0, w - r, h, **kw)
-        c.create_rectangle(0, r, w, h - r, **kw)
-        for cx, cy in ((r, r), (w - r, r), (r, h - r), (w - r, h - r)):
+    def _rrect(self, c, x1, y1, x2, y2, r=3, **kw):
+        """Rectangle à coins arrondis sur un Canvas (2 bandes + 4 coins)."""
+        kw = dict(outline="", **kw)
+        c.create_rectangle(x1 + r, y1, x2 - r, y2, **kw)
+        c.create_rectangle(x1, y1 + r, x2, y2 - r, **kw)
+        for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r),
+                       (x1 + r, y2 - r), (x2 - r, y2 - r)):
             c.create_oval(cx - r, cy - r, cx + r, cy + r, **kw)
 
+    def _rounded_plate(self, c, w, h):
+        self._rrect(c, 0, 0, w, h, RADIUS, fill=PANEL)
+
     def _folder_icon(self, c, cx, cy):
-        """Petit dossier vectoriel cliquable, centré en (cx, cy)."""
-        items = [
-            # languette (partie gauche, débordant vers le haut)
-            c.create_rectangle(cx - 10, cy - 7, cx - 1, cy - 2,
-                               fill=MUTED, outline=""),
-            # corps
-            c.create_rectangle(cx - 10, cy - 4, cx + 11, cy + 8,
-                               fill=MUTED, outline=""),
-        ]
+        """Dossier vectoriel deux tons, centré en (cx, cy), cliquable."""
+        items = []
+        # panneau arrière (languette + dos), ton sombre
+        items += self._rrect(c, cx - 12, cy - 9, cx + 12, cy + 9, 3,
+                            fill=ICON_BACK)
+        # panneau avant, plus clair, légèrement décalé : effet profondeur
+        items += self._rrect(c, cx - 12, cy - 4, cx + 12, cy + 9, 3,
+                            fill=ICON_FRONT)
         for it in items:
             c.tag_bind(it, "<Button-1>", lambda e: self._open_dir())
             c.tag_bind(it, "<Enter>",
-                       lambda e: (c.itemconfig(it, fill=FG),
+                       lambda e: (c.itemconfig(it, fill=ICON_FRONT_H),
                                   c.config(cursor="hand2")))
             c.tag_bind(it, "<Leave>",
-                       lambda e: (c.itemconfig(it, fill=MUTED),
+                       lambda e: (c.itemconfig(it, fill=ICON_FRONT),
                                   c.config(cursor="")))
         return items
 
