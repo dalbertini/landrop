@@ -10,6 +10,7 @@ Esprit Dukto R6 : un badge discret, moderne, sans bordure.
   * envoi de texte / presse-papiers (clic droit sur une machine)
   * diode rouge = premier plan, éteinte sinon (cliquable)
   * transparence à la molette de souris (clic sur le badge puis molette)
+  * texte reçu : mini-popup à côté du badge + copie presse-papiers
   * icône dans la barre système (« Afficher LanDrop » pour faire popper
     le badge quand il est derrière des fenêtres)
 
@@ -22,12 +23,13 @@ import platform
 import queue
 import socket
 import struct
+import textwrap
 import threading
 import time
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.6.2"
+VER = "1.6.3"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -472,6 +474,7 @@ class Badge:
         )
         self.rows = []              # [(peer, y0, y1)]
         self._drag = None
+        self._toasts = []           # popups de texte reçu
 
         self.canvas = tk.Canvas(self.root, bg=BG_T, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -503,10 +506,8 @@ class Badge:
 
     # -- dessin ------------------------------------------------------------
 
-    def _rounded_plate(self, w, h):
-        c = self.canvas
-        kw = dict(fill=PANEL, outline="")
-        r = RADIUS
+    def _rounded_plate(self, c, w, h, r=RADIUS, **kw):
+        kw = dict(fill=PANEL, outline="", **kw)
         c.create_rectangle(r, 0, w - r, h, **kw)
         c.create_rectangle(0, r, w, h - r, **kw)
         for cx, cy in ((r, r), (w - r, r), (r, h - r), (w - r, h - r)):
@@ -521,7 +522,7 @@ class Badge:
             h = HEADER + 2 * ROW + PAD + 6
         self.root.geometry(f"{W}x{h}")
         c.config(width=W, height=h)
-        self._rounded_plate(W, h)
+        self._rounded_plate(c, W, h)
 
         # en-tête : diode + titre
         led = LED_ON if self.topmost else LED_OFF
@@ -567,6 +568,64 @@ class Badge:
             c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
             self.rows.append((peer, y, y1))
             y = y1
+
+    # -- popup de texte reçu -------------------------------------------------
+
+    def _toast(self, text, from_name):
+        """Mini-popup à côté du badge : le texte reçu, auto-fermé à 10 s."""
+        tk = self.tk
+        toast = tk.Toplevel(self.root)
+        toast.overrideredirect(True)
+        toast.configure(bg=BG_T)
+        try:
+            toast.attributes("-transparentcolor", BG_T)
+        except Exception:
+            pass
+        toast.attributes("-topmost", True)
+
+        lines = textwrap.wrap(text, 36)[:8] or ["(vide)"]
+        if len(textwrap.wrap(text, 36)) > 8:
+            lines[-1] = lines[-1] + "…"
+        tw = 300
+        th = 46 + len(lines) * 17
+
+        cv = tk.Canvas(toast, bg=BG_T, highlightthickness=0, bd=0,
+                       width=tw, height=th)
+        cv.pack()
+        self._rounded_plate(cv, tw, th)
+        cv.create_oval(14, 14, 26, 26, fill=LED_ON, outline="")
+        cv.create_text(34, 20, anchor="w",
+                       text=f"Texte de {from_name}",
+                       font=("Segoe UI Semibold", 9), fill=FG)
+        cv.create_text(16, 34, anchor="w",
+                       text="Copié dans le presse-papiers",
+                       font=("Segoe UI", 7), fill=MUTED)
+        yy = 52
+        for ln in lines:
+            cv.create_text(16, yy, anchor="w", text=ln,
+                           font=("Segoe UI", 9), fill=FG)
+            yy += 17
+
+        # position : à droite du badge (ou à gauche si ça sort de l'écran)
+        bx, by = self.root.winfo_rootx(), self.root.winfo_rooty()
+        sw = toast.winfo_screenwidth()
+        x = bx + W + 10
+        if x + tw > sw - 10:
+            x = max(10, bx - tw - 10)
+        y = by + HEADER
+        toast.geometry(f"{tw}x{th}+{x}+{y}")
+
+        def close(*a):
+            try:
+                toast.destroy()
+            except Exception:
+                pass
+            if toast in self._toasts:
+                self._toasts.remove(toast)
+
+        cv.bind("<Button-1>", close)
+        toast.after(10000, close)
+        self._toasts.append(toast)
 
     # -- interactions ------------------------------------------------------
 
@@ -804,6 +863,11 @@ class Badge:
 
     def _quit(self):
         self.net.stop()
+        for t in list(self._toasts):
+            try:
+                t.destroy()
+            except Exception:
+                pass
         if self.icon:
             self.icon.stop()
         self.root.destroy()
@@ -834,6 +898,7 @@ class Badge:
                         text, from_name = payload
                         self.root.clipboard_clear()
                         self.root.clipboard_append(text)
+                        self._toast(text, from_name)
                         self.on_notify(f"Texte de {from_name}",
                                        "Copié dans le presse-papiers")
         except queue.Empty:
