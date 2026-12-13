@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP = "LanDrop"
-VER = "1.7.5"
+VER = "1.7.6"
 UDP_PORT = 5470          # découverte
 BEACON_INTERVAL = 3.0    # secondes entre chaque annonce
 TCP_BASE = 5471          # premier port TCP essayé
@@ -55,7 +55,7 @@ ICON_FRONT_H = "#ffffff"  # icône dossier : avant au survol
 LOGO_COLORS = ["#3478f6", "#2ecc71", "#e67e22", "#9b59b3",
                "#1abc9c", "#e84393", "#f1c40f", "#e74c3c"]
 
-W = 250                   # largeur du badge (px)
+W = 190                   # largeur du badge (px) — alignée sur hwinfo-overlay
 HEADER = 32               # hauteur de l'en-tête (diode + titre)
 ROW = 46                  # hauteur d'une tuile machine
 PAD = 10                  # marge interne
